@@ -10,7 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Meson packages**: a package definition with `[build] system = "meson"` is built and installed with Meson and Ninja (Meson 1.10+, Ninja 1.13+), as static libraries by default and with `--wrap-mode=nodownload`. `cmake_args` cannot be used with it, and no official registry package uses it yet.
+- The library enums `BuildError` and `InstallError` have new Meson variants.
 - **Dependencies are visible to package builds**: a package is built with its direct and transitive Crux dependencies on `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH` and `CMAKE_MODULE_PATH`.
+- **pkg-config metadata consumption**: application builds query `.pc` files from requested Crux dependencies via `PKG_CONFIG_PATH` and apply their include directories, compile options, library directories, libraries and linker options to the application target. A pure-Rust `.pc` parser is used when pkg-config is unavailable, and configured prefixes are relocated to the Crux install directory. This resolves headers installed under a subdirectory such as `include/drm/` without package-specific flags.
+- **Build-system-neutral metadata**: `ToolchainInfo` records `build_system`, `build_tool_version` and `backend` alongside the legacy `cmake_version` and `generator` fields, which remain unchanged for compatibility and fingerprints.
+- Meson package builds are covered by C, C++, shared-library, `.pc`-driven include/flag, and cross-build-system dependency integration tests. The official package catalog keeps `libdrm` as `catalog-only` until a release with Meson support is published.
+- **`meson_args`**: schema-2 package definitions may declare optional Meson options as an argv-only list. Order is preserved, Crux-managed options are rejected, and the options are part of the Meson fingerprint without changing CMake fingerprints.
+- **Registry compatibility policy**: the optional numeric `[package] schema_version` is the single compatibility mechanism. A definition from a newer schema is skipped with a package-specific diagnostic while unrelated packages remain available.
+- The pure-Rust `.pc` fallback now reports unresolved `Requires` and `Requires.private` modules as structured diagnostics instead of silently omitting their flags.
 
 ### Fixed
 - **Inherited search paths**: `CMAKE_PREFIX_PATH` and `PKG_CONFIG_PATH` are part of the package fingerprint when set, so packages built with them set are rebuilt once.
@@ -20,16 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Compiler selection for package builds**: `CC` and `CXX` are now resolved before fingerprinting and passed to CMake, so builds with different compilers no longer share a cache entry. Cache entries known to have used another compiler or unrecorded flags are rebuilt, and `crux install` replaces their installations.
 - **`CFLAGS`, `CXXFLAGS`, `LDFLAGS`** are part of the package fingerprint when set.
 - **Header-only packages** are no longer rebuilt on every invocation. A failed rebuild no longer leaves an earlier success record behind.
+- Meson integration tests now report the actual minimums (Meson 1.10 and Ninja 1.13). CI installs pinned compatible tools and sets `CRUX_REQUIRE_MESON_TESTS=1`, so a missing or outdated tool fails instead of silently skipping the tests.
+- Documented why `flake.nix` clears `NIX_CFLAGS_LINK`; do not remove it without reproducing the sanitizer-linker failure it prevents.
 
 ### Changed
 - `crux build <package>` builds and installs the package's dependencies first, verifying them against `crux.lock`. A lockfile-only `crux build` installs packages that others depend on.
 - The library type `InstallRequest` has a new public field, `source_checksum`.
 - The library type `BuildMetadata` has a new public field, `selected_toolchain`.
 - Package builds now pass `gcc`/`g++` to CMake explicitly instead of letting CMake pick `cc`/`c++`. An invalid `CC`, `CXX` or compiler override is an error.
+- **Source compatibility for downstream Rust code**: recent Meson and dependency-visibility work is additive at the data level but can break exhaustive matches and struct literals. `BuildError` and `InstallError` have new Meson variants; `ToolchainInfo` has new public fields `build_system`, `build_tool_version` and `backend`; `BuildMetadata` has `build_system`; `AppDependency` has `compile_options` and `link_options`; `AppCMakeConfig` has `dependency_compile_options` and `dependency_link_options`; `BuildConfiguration` and registry `BuildSection` have `meson_args`. Downstream exhaustive matches on the enums and full struct literals for these types must be updated. No lockfile or installed-metadata format changed.
 
 ---
 
-## [0.3.0] - 2026-11-24
+## [0.2.2] - 2026-11-28
 
 ### Added
 - **`[build]` manifest table** with `c_flags`, `cxx_flags` and `linker_flags`, applied to the application only (never to dependencies) as individually quoted CMake arguments; no shell is involved.

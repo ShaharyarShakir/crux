@@ -11,7 +11,7 @@
     {
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
         pname = "crux";
-        version = "0.3.0";
+        version = "0.2.2";
         src = ./.;
         cargoLock.lockFile = ./Cargo.lock;
 
@@ -24,6 +24,10 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
+        # Keep sanitizer linker probes stable inside this shell. A non-empty
+        # NIX_CFLAGS_LINK changed the linker invocation enough to break them;
+        # do not remove this without reproducing that behavior first.
+        NIX_CFLAGS_LINK = "";
         packages = with pkgs; [
           rustc
           cargo
@@ -32,6 +36,8 @@
           git
           gcc
           cmake
+          meson
+          ninja
           pkg-config
           nodejs_24
           pnpm
