@@ -10,7 +10,6 @@ use super::metadata::{ArtifactType, BuildArtifact, BuildMetadata, CURRENT_BUILD_
 use super::package_dependencies::BuildDependencies;
 use super::selection::{AmbientEnv, ToolchainSelection};
 use super::systems::{BuildStep, PackageBuildSystem, REINSTALL_MARKER};
-use super::toolchain::ToolchainInfo;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,22 +35,6 @@ struct BuildLayout {
 }
 
 impl PackagePipeline<'_> {
-    fn fingerprint(
-        request: &BuildRequest,
-        toolchain: &ToolchainInfo,
-        selection: &ToolchainSelection,
-        dependencies: &BuildDependencies,
-    ) -> BuildFingerprint {
-        BuildFingerprint::compute_with_inputs(
-            &request.package_id,
-            &request.source_checksum,
-            toolchain,
-            &request.configuration,
-            &selection.fingerprint_fields(),
-            &dependencies.fingerprint_fields(),
-        )
-    }
-
     fn layout(&self, request: &BuildRequest, fingerprint: &BuildFingerprint) -> BuildLayout {
         let root = self
             .builds_root
@@ -146,7 +129,9 @@ impl PackagePipeline<'_> {
         else {
             return false;
         };
-        let fingerprint = Self::fingerprint(request, &toolchain, &selection, dependencies);
+        let fingerprint = self
+            .system
+            .fingerprint(request, &toolchain, &selection, dependencies);
         let layout = self.layout(request, &fingerprint);
         self.cached_result(request, &fingerprint, &layout, &selection)
             .is_some()
@@ -169,7 +154,9 @@ impl PackagePipeline<'_> {
 
         // 2. Detect Toolchain and compute BuildFingerprint
         let (toolchain, selection) = self.system.detect(&request.configuration, self.ambient)?;
-        let fingerprint = Self::fingerprint(request, &toolchain, &selection, dependencies);
+        let fingerprint = self
+            .system
+            .fingerprint(request, &toolchain, &selection, dependencies);
 
         // 3. Isolated directory structure
         let layout = self.layout(request, &fingerprint);
@@ -231,6 +218,7 @@ impl PackagePipeline<'_> {
             source_checksum: request.source_checksum.to_string(),
             fingerprint: fingerprint.clone(),
             profile: request.configuration.profile,
+            build_system: toolchain.build_system.clone(),
             toolchain,
             configuration: request.configuration.clone(),
             source_dir: request.source_dir.clone(),

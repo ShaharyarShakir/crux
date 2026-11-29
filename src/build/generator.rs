@@ -40,6 +40,10 @@ pub struct AppCMakeConfig<'a> {
     pub dependency_link_libraries: &'a [PathBuf],
     /// Shared-library directories that must be reachable at runtime.
     pub dependency_runtime_directories: &'a [PathBuf],
+    /// Compiler flags supplied by dependencies (e.g. from pkg-config).
+    pub dependency_compile_options: &'a [String],
+    /// Linker options supplied by dependencies (e.g. from pkg-config).
+    pub dependency_link_options: &'a [String],
     /// `[build]` flags and sanitizers. Applied to the application target only.
     pub build_settings: &'a BuildSettings,
 }
@@ -328,6 +332,17 @@ pub fn generate_app_cmakelists(config: &AppCMakeConfig<'_>) -> Result<String, Bu
         }
         out.push_str(")\n");
     }
+    // Dependency compiler options (e.g. from pkg-config).
+    if !config.dependency_compile_options.is_empty() {
+        out.push_str(&format!(
+            "\ntarget_compile_options({} PRIVATE\n",
+            config.target_name
+        ));
+        for opt in config.dependency_compile_options {
+            out.push_str(&format!("    \"{}\"\n", escape_cmake_argument(opt)));
+        }
+        out.push_str(")\n");
+    }
     let link_flags = effective_link_flags(config.build_settings);
     if !link_flags.is_empty() {
         out.push_str(&format!(
@@ -336,6 +351,17 @@ pub fn generate_app_cmakelists(config: &AppCMakeConfig<'_>) -> Result<String, Bu
         ));
         for flag in &link_flags {
             out.push_str(&format!("    \"{}\"\n", escape_cmake_argument(flag)));
+        }
+        out.push_str(")\n");
+    }
+    // Dependency linker options (e.g. from pkg-config).
+    if !config.dependency_link_options.is_empty() {
+        out.push_str(&format!(
+            "\ntarget_link_options({} PRIVATE\n",
+            config.target_name
+        ));
+        for opt in config.dependency_link_options {
+            out.push_str(&format!("    \"{}\"\n", escape_cmake_argument(opt)));
         }
         out.push_str(")\n");
     }
@@ -453,6 +479,8 @@ mod tests {
             dependency_link_directories: &[],
             dependency_link_libraries: &[],
             dependency_runtime_directories: &[],
+            dependency_compile_options: &[],
+            dependency_link_options: &[],
             build_settings: &NO_BUILD_SETTINGS,
         }
     }
@@ -645,6 +673,8 @@ mod tests {
             dependency_link_directories: &link_dirs,
             dependency_link_libraries: &libs,
             dependency_runtime_directories: &runtime_dirs,
+            dependency_compile_options: &[],
+            dependency_link_options: &[],
             build_settings: &NO_BUILD_SETTINGS,
         })
         .unwrap();

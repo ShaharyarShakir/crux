@@ -15,6 +15,7 @@ pub mod generator;
 pub mod metadata;
 pub(crate) mod package_dependencies;
 mod pipeline;
+pub(crate) mod pkg_config;
 pub mod sanitizer;
 mod selection;
 pub(crate) mod systems;
@@ -58,6 +59,20 @@ pub enum BuildError {
     MissingSource(PathBuf),
     MissingCMakeLists(PathBuf),
     MissingCMake(String),
+    MissingMesonBuild(PathBuf),
+    /// Meson or Ninja is unavailable or too old.
+    MissingMeson(String),
+    MesonFailed {
+        /// `setup` or `compilation`.
+        stage: &'static str,
+        exit_code: Option<i32>,
+        log_path: PathBuf,
+        summary: String,
+        /// The Meson command that failed, formatted for display.
+        command: String,
+        /// The build directory, kept for investigation.
+        build_dir: PathBuf,
+    },
     ToolchainDetectionFailed(String),
     ConfigureFailed {
         exit_code: Option<i32>,
@@ -115,6 +130,30 @@ impl fmt::Display for BuildError {
                 )
             }
             BuildError::MissingCMake(msg) => write!(f, "CMake is not available: {msg}"),
+            BuildError::MissingMesonBuild(path) => {
+                write!(
+                    f,
+                    "missing meson.build in source directory: '{}'",
+                    path.display()
+                )
+            }
+            BuildError::MissingMeson(msg) => write!(f, "Meson is not available: {msg}"),
+            BuildError::MesonFailed {
+                stage,
+                exit_code,
+                log_path,
+                summary,
+                ..
+            } => {
+                let code_str = exit_code
+                    .map(|c| format!("exit code {c}"))
+                    .unwrap_or_else(|| "terminated by signal".to_string());
+                write!(
+                    f,
+                    "Meson {stage} failed ({code_str}). See log at '{}':\n{summary}",
+                    log_path.display()
+                )
+            }
             BuildError::ToolchainDetectionFailed(msg) => {
                 write!(f, "failed to detect build toolchain: {msg}")
             }

@@ -177,6 +177,9 @@ pub struct BuildConfiguration {
     pub generator: Option<String>,
     #[serde(default)]
     pub cmake_args: Vec<String>,
+    /// Meson options in declared order; no effect on CMake builds.
+    #[serde(default)]
+    pub meson_args: Vec<String>,
     #[serde(default)]
     pub c_compiler: Option<PathBuf>,
     #[serde(default)]
@@ -195,6 +198,7 @@ impl Default for BuildConfiguration {
             profile: BuildProfile::Release,
             generator: None,
             cmake_args: Vec::new(),
+            meson_args: Vec::new(),
             c_compiler: None,
             cxx_compiler: None,
             jobs: None,
@@ -252,6 +256,9 @@ pub struct BuildMetadata {
     pub duration_millis: u64,
     pub artifacts: Vec<BuildArtifact>,
     pub success: bool,
+    /// The build system used ("cmake", "meson").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_system: Option<String>,
     /// Absent in metadata written before compiler selection was recorded.
     #[serde(default)]
     pub selected_toolchain: Option<SelectedToolchain>,
