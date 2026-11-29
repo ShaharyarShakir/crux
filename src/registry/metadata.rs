@@ -16,6 +16,26 @@ pub const PACKAGE_DEFINITION_FILENAME: &str = "package.toml";
 /// Supported registry format version.
 pub const CURRENT_REGISTRY_FORMAT_VERSION: u32 = 1;
 
+/// Current package-definition schema version.
+///
+/// This is the single registry compatibility mechanism. Definitions that omit
+/// the field use the current schema; definitions with a newer version are
+/// isolated by `GitRegistry` instead of failing the whole registry.
+pub const CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION: u32 = 2;
+
+fn current_package_definition_schema_version() -> u32 {
+    CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION
+}
+
+/// Reads the declared schema version without validating the rest of the
+/// definition. Used by registry loading to isolate definitions from newer
+/// clients before strict parsing encounters unknown keys.
+pub(crate) fn declared_package_definition_schema_version(text: &str) -> Option<u32> {
+    let value: toml::Value = toml::from_str(text).ok()?;
+    let version = value.get("package")?.get("schema_version")?.as_integer()?;
+    u32::try_from(version).ok()
+}
+
 /// Registry manifest located at `registry.toml` in the registry root.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -48,6 +68,9 @@ pub struct BuildSection {
     /// Deterministic CMake options applied when building this package.
     #[serde(default)]
     pub cmake_args: Vec<String>,
+    /// Meson options applied in declared order when building this package.
+    #[serde(default)]
+    pub meson_args: Vec<String>,
 }
 
 /// Raw deserialization model for `package.toml`.
@@ -72,6 +95,8 @@ pub(crate) struct RawPackageDefinition {
 pub(crate) struct RawPackageMetadataSection {
     pub name: String,
     pub version: String,
+    #[serde(default = "current_package_definition_schema_version")]
+    pub schema_version: u32,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -132,6 +157,47 @@ impl PackageSourceDefinition {
     }
 }
 
+/// Meson setup options owned by Crux. Package authors cannot override them;
+/// the list is shared with the Meson adapter so validation cannot drift.
+pub(crate) const CRUX_MANAGED_MESON_OPTIONS: &[&str] = &[
+    "--backend",
+    "--buildtype",
+    "--prefix",
+    "--libdir",
+    "--bindir",
+    "--datadir",
+    "--includedir",
+    "--mandir",
+    "--sysconfdir",
+    "--localstatedir",
+    "--sharedstatedir",
+    "--default-library",
+    "--wrap-mode",
+    "-Dpkgconfig.relocatable",
+];
+
+fn invalid_cli_argument(arg: &str) -> bool {
+    arg.is_empty()
+        || !arg.starts_with('-')
+        || arg.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+}
+
+/// Validates one argv-only Meson option, returning a diagnosis on failure.
+pub(crate) fn validate_meson_arg(arg: &str) -> Result<(), String> {
+    if invalid_cli_argument(arg) {
+        return Err(format!(
+            "invalid Meson argument '{arg}': expected one option beginning with '-'"
+        ));
+    }
+    let option = arg.split('=').next().unwrap_or(arg);
+    if CRUX_MANAGED_MESON_OPTIONS.contains(&option) {
+        return Err(format!(
+            "Meson option '{option}' is managed by Crux and cannot be set in 'meson_args'"
+        ));
+    }
+    Ok(())
+}
+
 /// Validates and converts a `package.toml` document into a package definition.
 ///
 /// `source_override` is used for direct sources, where the source identity comes
@@ -145,6 +211,21 @@ pub fn parse_package_definition(
 
     let raw: RawPackageDefinition = toml::from_str(text)
         .map_err(|e| RegistryError::Toml(format!("failed to parse '{}': {e}", origin.display())))?;
+
+    if raw.package.schema_version == 0 {
+        return Err(RegistryError::Validation(format!(
+            "package definition '{}' declares schema version 0; expected 1 or newer",
+            origin.display()
+        )));
+    }
+    if raw.package.schema_version > CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION {
+        return Err(RegistryError::Validation(format!(
+            "package definition '{}' uses schema version {}, but this Crux build supports up to {}; upgrade Crux or select an older package version",
+            origin.display(),
+            raw.package.schema_version,
+            CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION
+        )));
+    }
 
     let name = crate::package::PackageName::new(&raw.package.name).map_err(|e| {
         RegistryError::InvalidPackageName(format!(
@@ -242,15 +323,39 @@ pub fn parse_package_definition(
     let build = match raw.build {
         Some(mut build) => {
             for arg in &build.cmake_args {
-                if arg.is_empty()
-                    || !arg.starts_with('-')
-                    || arg.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
-                {
+                if invalid_cli_argument(arg) {
                     return Err(RegistryError::Validation(format!(
                         "invalid CMake argument '{arg}' in '{} {version}'",
                         name
                     )));
                 }
+            }
+            if build.system == "meson" {
+                if !build.cmake_args.is_empty() {
+                    return Err(RegistryError::Validation(format!(
+                        "'cmake_args' cannot be used with the Meson build system in '{} {version}'; use 'meson_args'",
+                        name
+                    )));
+                }
+                if raw.package.schema_version < 2 && !build.meson_args.is_empty() {
+                    return Err(RegistryError::Validation(format!(
+                        "'meson_args' requires package schema version 2 in '{} {version}'",
+                        name
+                    )));
+                }
+                for arg in &build.meson_args {
+                    if let Err(reason) = validate_meson_arg(arg) {
+                        return Err(RegistryError::Validation(format!(
+                            "{reason} in '{} {version}'",
+                            name
+                        )));
+                    }
+                }
+            } else if !build.meson_args.is_empty() {
+                return Err(RegistryError::Validation(format!(
+                    "'meson_args' requires build system 'meson' in '{} {version}'",
+                    name
+                )));
             }
             build.cmake_args.sort();
             Some(build)
@@ -307,5 +412,59 @@ rev = "{rev}"
                 resolved_commit: None,
             }
         );
+    }
+
+    fn meson_definition(schema_version: u32, args: &str) -> String {
+        format!(
+            r#"
+[package]
+name = "demo"
+version = "1.0.0"
+schema_version = {schema_version}
+
+[source]
+type = "git"
+url = "https://example.invalid/demo.git"
+
+[build]
+system = "meson"
+meson_args = [{args}]
+"#
+        )
+    }
+
+    #[test]
+    fn meson_args_keep_declared_order() {
+        let text = meson_definition(2, "\"-Dsecond=2\", \"-Dfirst=1\"");
+        let definition = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
+            .expect("schema version 2 should be supported");
+        assert_eq!(
+            definition.build.unwrap().meson_args,
+            vec!["-Dsecond=2", "-Dfirst=1"]
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_version() {
+        let text = meson_definition(CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION + 1, "");
+        let err = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
+            .expect_err("future schema version must be rejected");
+        assert!(err.to_string().contains("upgrade Crux"));
+    }
+
+    #[test]
+    fn rejects_managed_meson_args_in_definitions() {
+        let text = meson_definition(2, "\"--prefix=/opt/demo\"");
+        let err = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
+            .expect_err("Crux-managed Meson options must be rejected");
+        assert!(err.to_string().contains("--prefix"));
+    }
+
+    #[test]
+    fn meson_args_require_schema_version_2() {
+        let text = meson_definition(1, "\"-Ddemo=on\"");
+        let err = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
+            .expect_err("schema version 1 must not silently accept meson_args");
+        assert!(err.to_string().contains("schema version 2"));
     }
 }

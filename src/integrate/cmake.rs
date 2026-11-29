@@ -131,6 +131,20 @@ pub fn generate_cmake_dependencies(
         out.push_str(&format!(
             "    list(APPEND _CRUX_ORDERED_MODULE_PATHS \"${{{prefix_var}}}/cmake\")\n"
         ));
+        out.push_str("endif()\n");
+        out.push_str(&format!(
+            "if(IS_DIRECTORY \"${{{prefix_var}}}/lib/pkgconfig\")\n"
+        ));
+        out.push_str(&format!(
+            "    list(APPEND _CRUX_ORDERED_PKG_CONFIG_PATHS \"${{{prefix_var}}}/lib/pkgconfig\")\n"
+        ));
+        out.push_str("endif()\n");
+        out.push_str(&format!(
+            "if(IS_DIRECTORY \"${{{prefix_var}}}/share/pkgconfig\")\n"
+        ));
+        out.push_str(&format!(
+            "    list(APPEND _CRUX_ORDERED_PKG_CONFIG_PATHS \"${{{prefix_var}}}/share/pkgconfig\")\n"
+        ));
         out.push_str("endif()\n\n");
     }
 
@@ -169,6 +183,31 @@ pub fn generate_cmake_dependencies(
     out.push_str("        endif()\n");
     out.push_str("    endforeach()\n");
     out.push_str("    set(CMAKE_MODULE_PATH \"${_CRUX_FINAL_MODULE_PATH}\")\n");
+    out.push_str("endif()\n\n");
+
+    out.push_str("# Update PKG_CONFIG_PATH if any dependency provides pkg-config metadata\n");
+    out.push_str("if(DEFINED _CRUX_ORDERED_PKG_CONFIG_PATHS)\n");
+    out.push_str("    set(_CRUX_FINAL_PKG_CONFIG_PATH \"\")\n");
+    out.push_str("    foreach(_crux_pc IN LISTS _CRUX_ORDERED_PKG_CONFIG_PATHS)\n");
+    out.push_str("        if(NOT \"${_crux_pc}\" IN_LIST _CRUX_FINAL_PKG_CONFIG_PATH)\n");
+    out.push_str("            list(APPEND _CRUX_FINAL_PKG_CONFIG_PATH \"${_crux_pc}\")\n");
+    out.push_str("        endif()\n");
+    out.push_str("    endforeach()\n");
+    out.push_str("    if(WIN32)\n");
+    out.push_str("        string(REPLACE \";\" \";\" _CRUX_PKG_CONFIG_JOINED \"${_CRUX_FINAL_PKG_CONFIG_PATH}\")\n");
+    out.push_str("        if(DEFINED ENV{PKG_CONFIG_PATH} AND NOT \"$ENV{PKG_CONFIG_PATH}\" STREQUAL \"\")\n");
+    out.push_str("            set(ENV{PKG_CONFIG_PATH} \"${_CRUX_PKG_CONFIG_JOINED};$ENV{PKG_CONFIG_PATH}\")\n");
+    out.push_str("        else()\n");
+    out.push_str("            set(ENV{PKG_CONFIG_PATH} \"${_CRUX_PKG_CONFIG_JOINED}\")\n");
+    out.push_str("        endif()\n");
+    out.push_str("    else()\n");
+    out.push_str("        string(REPLACE \";\" \":\" _CRUX_PKG_CONFIG_JOINED \"${_CRUX_FINAL_PKG_CONFIG_PATH}\")\n");
+    out.push_str("        if(DEFINED ENV{PKG_CONFIG_PATH} AND NOT \"$ENV{PKG_CONFIG_PATH}\" STREQUAL \"\")\n");
+    out.push_str("            set(ENV{PKG_CONFIG_PATH} \"${_CRUX_PKG_CONFIG_JOINED}:$ENV{PKG_CONFIG_PATH}\")\n");
+    out.push_str("        else()\n");
+    out.push_str("            set(ENV{PKG_CONFIG_PATH} \"${_CRUX_PKG_CONFIG_JOINED}\")\n");
+    out.push_str("        endif()\n");
+    out.push_str("    endif()\n");
     out.push_str("endif()\n");
 
     Ok(out)

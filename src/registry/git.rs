@@ -2,8 +2,9 @@
 
 use super::RegistryError;
 use super::metadata::{
-    CURRENT_REGISTRY_FORMAT_VERSION, PACKAGE_DEFINITION_FILENAME, PackageDefinition,
-    PackageSourceDefinition, REGISTRY_MANIFEST_FILENAME, RegistryManifest,
+    CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION, CURRENT_REGISTRY_FORMAT_VERSION,
+    PACKAGE_DEFINITION_FILENAME, PackageDefinition, PackageSourceDefinition,
+    REGISTRY_MANIFEST_FILENAME, RegistryManifest, declared_package_definition_schema_version,
     parse_package_definition,
 };
 use crate::catalog::{CatalogEntry, CatalogError, PackageCatalog};
@@ -55,6 +56,9 @@ pub struct GitRegistry {
     manifest: RegistryManifest,
     packages: BTreeMap<PackageName, BTreeMap<semver::Version, PackageDefinition>>,
     catalog_entries: BTreeMap<PackageName, BTreeMap<semver::Version, CatalogEntry>>,
+    /// Definitions whose schema version this client cannot interpret. They are
+    /// omitted from the catalog, but remain individually diagnosable.
+    incompatibilities: BTreeMap<PackageName, BTreeMap<semver::Version, String>>,
 }
 
 impl GitRegistry {
@@ -150,6 +154,8 @@ impl GitRegistry {
 
         let mut packages = BTreeMap::new();
         let mut catalog_entries = BTreeMap::new();
+        let mut incompatibilities: BTreeMap<PackageName, BTreeMap<semver::Version, String>> =
+            BTreeMap::new();
 
         let packages_dir = canonical_root.join("packages");
         if fs::symlink_metadata(&packages_dir).is_ok() {
@@ -222,6 +228,22 @@ impl GitRegistry {
                     check_path_safety(&def_path, &canonical_root)?;
 
                     let def_str = fs::read_to_string(&def_path)?;
+                    // Pre-check the one compatibility field before strict
+                    // parsing, so future keys in an unsupported definition
+                    // cannot abort loading unrelated packages.
+                    if let Some(schema_version) =
+                        declared_package_definition_schema_version(&def_str)
+                        && schema_version > CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION
+                    {
+                        let reason = format!(
+                            "package definition schema version {schema_version} is newer than supported version {CURRENT_PACKAGE_DEFINITION_SCHEMA_VERSION}; upgrade Crux to a release that supports schema version {schema_version} or select an older version of '{pkg_name_str}'"
+                        );
+                        incompatibilities
+                            .entry(package_name.clone())
+                            .or_default()
+                            .insert(version.clone(), reason);
+                        continue;
+                    }
                     let def = parse_package_definition(&def_str, &def_path, None)?;
 
                     // Identity consistency validation
@@ -270,6 +292,7 @@ impl GitRegistry {
             manifest,
             packages,
             catalog_entries,
+            incompatibilities,
         })
     }
 
@@ -306,6 +329,16 @@ impl GitRegistry {
     /// Returns a specific package definition if present.
     pub fn get_package_definition(&self, id: &PackageId) -> Option<&PackageDefinition> {
         self.packages.get(id.name())?.get(id.version())
+    }
+
+    /// Returns why a definition was skipped for schema incompatibility.
+    pub fn incompatibility(&self, id: &PackageId) -> Option<&str> {
+        Some(
+            self.incompatibilities
+                .get(id.name())?
+                .get(id.version())?
+                .as_str(),
+        )
     }
 }
 

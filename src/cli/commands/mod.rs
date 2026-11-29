@@ -173,8 +173,8 @@ impl DefinitionClosure {
 /// Selects the build system of a package, rejecting declarations Crux cannot build.
 ///
 /// Registry metadata intentionally records the upstream build system so catalog-only
-/// packages can be discovered without pretending Crux can compile them. The current
-/// build engine supports CMake only; definitions that omit `[build]` remain accepted
+/// packages can be discovered without pretending Crux can compile them. Package
+/// builds support CMake and Meson; definitions that omit `[build]` remain accepted
 /// for backwards compatibility with older custom registries.
 pub(crate) fn require_supported_build_system<W: Write>(
     definition: &PackageDefinition,
@@ -186,17 +186,30 @@ pub(crate) fn require_supported_build_system<W: Write>(
         return Ok(kind);
     }
     let err = CliError::General(format!(
-        "package '{package_id}' declares build system '{}', but Crux currently supports only 'cmake'; this package is catalog-only",
+        "package '{package_id}' declares build system '{}', but Crux currently supports only 'cmake' and 'meson'; this package is catalog-only",
         declared.unwrap_or_default()
     ));
     writeln!(stderr, "{err}")?;
     Err(err)
 }
 
-/// Builds the deterministic CMake configuration declared by a registry definition.
+/// Explains why a package has no usable definition, including the
+/// package-specific schema compatibility message when one was recorded.
+pub(crate) fn missing_definition_error(catalog: &ActiveCatalog, id: &PackageId) -> CliError {
+    if let Some(reason) = catalog.incompatibility(id) {
+        return CliError::General(format!("package '{id}' cannot be used: {reason}"));
+    }
+    CliError::General(format!(
+        "package definition '{id}' not found in active catalog ('{}')",
+        catalog.registry_name()
+    ))
+}
+
+/// Builds the deterministic build configuration declared by a registry definition.
 ///
-/// Options are validated and sorted when the registry is loaded, so the same
-/// definition always produces the same fingerprint regardless of TOML ordering.
+/// CMake options are validated and sorted when the registry is loaded; Meson
+/// options are validated there but keep their declared order because later
+/// options may override earlier ones.
 pub(crate) fn build_configuration_for(
     definition: &PackageDefinition,
     profile: BuildProfile,
@@ -204,6 +217,7 @@ pub(crate) fn build_configuration_for(
     let mut config = BuildConfiguration::with_profile(profile);
     if let Some(build) = &definition.build {
         config.cmake_args = build.cmake_args.clone();
+        config.meson_args = build.meson_args.clone();
     }
     config
 }
