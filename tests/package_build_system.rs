@@ -103,7 +103,7 @@ fn an_explicit_cmake_declaration_is_built_with_cmake() {
 
 #[test]
 fn an_unsupported_build_system_fails_clearly_without_building() {
-    let workspace = Workspace::new("unsupported", "\n[build]\nsystem = \"meson\"\n");
+    let workspace = Workspace::new("unsupported", "\n[build]\nsystem = \"autotools\"\n");
     workspace.succeed(&["lock"]);
 
     // The package has a CMakeLists.txt, so a silent fallback would succeed.
@@ -112,7 +112,7 @@ fn an_unsupported_build_system_fails_clearly_without_building() {
         assert!(!output.status.success(), "{command}\n{}", text(&output));
         assert!(
             text(&output).contains(
-                "package 'leaf 1.0.0' declares build system 'meson', but Crux currently supports only 'cmake'"
+                "package 'leaf 1.0.0' declares build system 'autotools', but Crux currently supports only 'cmake' and 'meson'"
             ),
             "{command}\n{}",
             text(&output)

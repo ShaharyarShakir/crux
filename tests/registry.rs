@@ -711,3 +711,53 @@ fn test_registry_list_redacts_url_credentials() {
     assert!(!all.contains("s3cr3t-token"), "credentials leaked: {all}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn unsupported_package_schema_version_is_isolated_to_one_package() {
+    let dir = temp_test_dir("future_schema");
+    seed_registry_files(&dir).unwrap();
+    Command::new("git")
+        .args(["init", "-b", "main"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+
+    let future_dir = dir.join("packages").join("future").join("1.0.0");
+    fs::create_dir_all(&future_dir).unwrap();
+    fs::write(
+        future_dir.join("package.toml"),
+        r#"
+[package]
+name = "future"
+version = "1.0.0"
+schema_version = 99
+
+[source]
+type = "git"
+url = "https://example.invalid/future.git"
+
+[build]
+system = "meson"
+meson_args = ["-Dfuture_only=1"]
+future_only_key = true
+"#,
+    )
+    .unwrap();
+
+    let registry = GitRegistry::open(&dir).unwrap();
+    let future_id = PackageId::try_new("future", "1.0.0").unwrap();
+    assert!(registry.get_package_definition(&future_id).is_none());
+    assert!(
+        registry
+            .incompatibility(&future_id)
+            .unwrap()
+            .contains("schema version 99")
+    );
+
+    // Unrelated packages are still usable.
+    assert_eq!(registry.package_count(), 3);
+    let fmt_id = PackageId::try_new("fmt", "11.1.1").unwrap();
+    assert!(registry.get_package_definition(&fmt_id).is_some());
+
+    let _ = fs::remove_dir_all(&dir);
+}
