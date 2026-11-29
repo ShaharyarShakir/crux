@@ -58,6 +58,7 @@ fn dummy_toolchain() -> ToolchainInfo {
         c_compiler_version: Some("gcc (GCC) 14.2.0".to_string()),
         cxx_compiler_version: Some("g++ (GCC) 14.2.0".to_string()),
         generator: "Unix Makefiles".to_string(),
+        ..Default::default()
     }
 }
 

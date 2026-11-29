@@ -55,6 +55,7 @@ fn fixed_inputs() -> FixedInputs {
         c_compiler_version: Some("gcc (GCC) 14.2.0".to_string()),
         cxx_compiler_version: Some("g++ (GCC) 14.2.0".to_string()),
         generator: "Unix Makefiles".to_string(),
+        ..Default::default()
     };
 
     let mut extra_env = BTreeMap::new();
@@ -65,6 +66,7 @@ fn fixed_inputs() -> FixedInputs {
         profile: BuildProfile::Debug,
         generator: Some("Unix Makefiles".to_string()),
         cmake_args: vec!["-DSECOND=2".to_string(), "-DFIRST=1".to_string()],
+        meson_args: Vec::new(),
         c_compiler: Some("/opt/toolchains/char-gcc/cc".into()),
         cxx_compiler: Some("/opt/toolchains/char-gcc/c++".into()),
         jobs: Some(8),

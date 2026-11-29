@@ -80,6 +80,15 @@ impl ActiveCatalog {
             .or_else(|| self.registry.get_package_definition(id))
     }
 
+    /// Returns a package-specific reason when a registry definition was
+    /// skipped because its schema version is unsupported.
+    pub fn incompatibility(&self, id: &PackageId) -> Option<&str> {
+        if self.direct.definitions.contains_key(id) {
+            return None;
+        }
+        self.registry.incompatibility(id)
+    }
+
     /// Returns the canonical source identity recorded for a resolved package.
     pub fn source_for(&self, id: &PackageId) -> Option<&PackageSource> {
         self.direct.sources.get(id)

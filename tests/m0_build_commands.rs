@@ -202,6 +202,7 @@ fn setup(absolute_dest: bool) -> Pipeline {
             "-DCRUX_M0_FLAG=ON".to_string(),
             "-DCRUX_M0_VALUE=seven".to_string(),
         ],
+        meson_args: Vec::new(),
         c_compiler: Some(c_compiler.clone()),
         cxx_compiler: Some(cxx_compiler.clone()),
         jobs: Some(4),
