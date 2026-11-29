@@ -3,7 +3,7 @@ title: Changelog
 description: Release notes and version history for Crux.
 ---
 
-## [0.3.0] - 2026-11-24
+## [0.2.2] - 2026-11-28
 
 - **Build configuration**: `[build]` table with `c_flags`, `cxx_flags`, and `linker_flags` applied strictly to the local application as discrete CMake arguments without shell invocation.
 - **Sanitizers**: AddressSanitizer and UndefinedBehaviorSanitizer (`[build.sanitizers] address / undefined`) for GCC and Clang, verified by automated compile-and-link toolchain probes with structured diagnostics.
