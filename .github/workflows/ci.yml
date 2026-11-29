@@ -40,6 +40,23 @@ jobs:
         run: |
           rustup component add rustfmt clippy
 
+      - name: Install build tools (Meson, Ninja, pkg-config)
+        # Pin the floor of the supported range: Meson integration tests must
+        # never silently skip because the runner shipped older tools.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config python3-venv
+          python3 -m venv "$RUNNER_TEMP/meson-tools"
+          "$RUNNER_TEMP/meson-tools/bin/pip" install meson==1.10.2 ninja==1.13.2
+          echo "$RUNNER_TEMP/meson-tools/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/meson-tools/bin:$PATH"
+          meson --version
+          ninja --version
+          pkg-config --version
+          test "$(meson --version)" = "1.10.2"
+          test "$(ninja --version)" = "1.13.2"
+          test "$(pkg-config --version)" = "0.29.2"
+
       - name: 1. Verify code formatting
         run: cargo fmt --check
 
@@ -51,6 +68,11 @@ jobs:
 
       - name: 4. Execute test suite
         run: cargo test
+
+      - name: 4b. Meson integration tests (required)
+        env:
+          CRUX_REQUIRE_MESON_TESTS: "1"
+        run: cargo test --test meson_packages
 
       - name: 5. Build optimized release binary
         run: cargo build --release

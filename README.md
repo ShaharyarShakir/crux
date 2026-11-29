@@ -2,7 +2,7 @@
 
 **Crux** is a source-first, deterministic C/C++ package manager designed to bring modern dependency management, reproducible builds, and first-class semantic versioning to the C and C++ ecosystems.
 
-> **Status**: `v0.3.0` (Released — build configuration, sanitizers, and rich terminal output). Crux is actively tested on Linux (x86_64).
+> **Status**: `v0.2.2` (Released — build configuration, sanitizers, and rich terminal output). Crux is actively tested on Linux (x86_64).
 
 ---
 
@@ -12,17 +12,17 @@
 - [Quickstart Guide (5 Minutes)](docs/guides/quickstart.md) — Create, build, and run your first C or C++ application with Crux.
 - [Direct Package Sources](docs/guides/direct-sources.md) — Declare Git, archive, and local-path dependencies in the normal resolver and lockfile pipeline.
 - [Official Package Catalog](docs/guides/official-package-catalog.md) — 50 curated packages with source URLs, exact versions, and verification status.
-- [Package Ecosystem Expansion Report](docs/reports/package-ecosystem-expansion-report.md) — Package-by-package evidence, reference apps, and honest platform scope.
+- [Package Ecosystem Expansion Report](docs/reports/package-ecosystem-expansion.md) — Package-by-package evidence, reference apps, and honest platform scope.
 - [Installation Guide](docs/guides/installation.md) — Nix Flake, Cargo build, and prebuilt binaries.
 - [Build Configuration](docs/guides/build-configuration.md) — `[build]` compiler flags, linker flags, and AddressSanitizer / UndefinedBehaviorSanitizer support (application only).
 - [Terminal Output & Diagnostics](docs/guides/terminal-output.md) — Status lines, progress, `--color`, `-q`/`-v`/`-vv`, and Unicode/256-color behavior.
 - [CLI Reference](docs/reference/cli-reference.md) — Full reference for all commands, flags, environment variables, and exit codes.
 - [Security Model & Threat Assessment](docs/reference/security-model.md) — Trust boundaries, process privileges, and archive protections.
 - [Architecture Specification](docs/reference/architecture.md) — Modular design, subsystem boundaries, and data flow.
-- [v0.3.0 Release Notes](docs/releases/v0.3.0-release-notes.md) — Build configuration, compiler sanitizers, build fingerprints, and terminal UI.
+- [v0.2.2 Release Notes](docs/releases/v0.2.2-release-notes.md) — Build configuration, compiler sanitizers, build fingerprints, and terminal UI.
 - [v0.2.1 Release Notes](docs/releases/v0.2.1-release-notes.md) — Forward security/documentation hotfix after v0.2.0.
-- [Release Readiness Audit](docs/reports/release-readiness-audit.md) — Quality baseline, audit findings, and release criteria.
-- [M24 Direct Sources & Release Report](docs/reports/m24-direct-sources-and-release-report.md) — Milestone implementation record with a v0.2.1 hotfix amendment.
+- [Release Readiness Audit](docs/reports/v0.1.0-release-readiness-audit.md) — Quality baseline, audit findings, and release criteria.
+- [M24 Direct Sources & Release Report](docs/reports/direct-sources-and-release-readiness.md) — Milestone implementation record with a v0.2.1 hotfix amendment.
 - [Maintainer Release Checklist](docs/releases/release-checklist.md) — Pre-release verification gates for maintainers.
 - [Project Roadmap](ROADMAP.md) — Implemented milestones and upcoming features.
 
@@ -38,7 +38,7 @@
 | **Deterministic Lockfiles** | Ready | Canonical, versioned `crux.lock` format (TOML) ensuring byte-for-byte reproducibility. |
 | **Dependency Management** | Ready | `crux add` / `crux remove` update the manifest and lockfile transactionally, including transitives. |
 | **Git Package Registries** | Ready | Clones and queries Git-backed package definitions and metadata; the official registry is configured automatically with 50 curated packages. |
-| **CMake Build Engine** | Ready | Isolated out-of-source CMake builds with deterministic fingerprinting. Non-CMake registry entries are explicitly rejected as catalog-only. |
+| **CMake & Meson Build Engines** | Ready | Isolated out-of-source CMake and Meson/Ninja package builds with deterministic fingerprinting; `.pc` metadata from requested dependencies informs application include and link flags. Other registry build systems are explicitly rejected as catalog-only. |
 | **Application Builds** | Ready | `crux build` and `crux run` automatically install, link, and execute local C/C++ applications with their dependencies. |
 | **Staged Package Installation** | Ready | Safe staging directory, symlink escape detection, and atomic publication. |
 | **CMake Consumer Integration** | Ready | Generates relocatable `.crux/cmake/CruxDependencies.cmake` for `find_package`. |
