@@ -33,6 +33,12 @@ pub enum InstallError {
         log_path: PathBuf,
         summary: String,
     },
+    MissingMesonConfig(PathBuf),
+    MesonInstallFailed {
+        exit_code: Option<i32>,
+        log_path: PathBuf,
+        summary: String,
+    },
     EmptyInstallation(PathBuf),
     SecurityViolation(String),
     MetadataError(String),
@@ -64,6 +70,27 @@ impl fmt::Display for InstallError {
                 write!(
                     f,
                     "CMake installation failed ({code_str}). See log at '{}':\n{summary}",
+                    log_path.display()
+                )
+            }
+            Self::MissingMesonConfig(path) => {
+                write!(
+                    f,
+                    "build directory missing Meson configuration (meson-private/coredata.dat): '{}'",
+                    path.display()
+                )
+            }
+            Self::MesonInstallFailed {
+                exit_code,
+                log_path,
+                summary,
+            } => {
+                let code_str = exit_code
+                    .map(|c| format!("exit code {c}"))
+                    .unwrap_or_else(|| "terminated by signal".to_string());
+                write!(
+                    f,
+                    "Meson installation failed ({code_str}). See log at '{}':\n{summary}",
                     log_path.display()
                 )
             }

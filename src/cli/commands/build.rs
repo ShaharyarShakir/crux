@@ -7,8 +7,8 @@ use crate::cli::args::LockArgs;
 use crate::cli::commands::install::{PackageInstaller, run_install_selected, write_prerequisite};
 use crate::cli::commands::lock::run_lock;
 use crate::cli::commands::{
-    DefinitionClosure, build_configuration_for, dependency_failure, require_supported_build_system,
-    warn_if_not_recorded, warn_legacy_locked_checksum,
+    DefinitionClosure, build_configuration_for, dependency_failure, missing_definition_error,
+    require_supported_build_system, warn_if_not_recorded, warn_legacy_locked_checksum,
 };
 use crate::cli::load_active_catalog;
 use crate::cli::load_catalog_for_dependency_edits;
@@ -596,9 +596,7 @@ fn run_package_build<W: Write, E: Write>(
     };
 
     let def = catalog.definition(&id).ok_or_else(|| {
-        let err = CliError::General(format!(
-            "package definition '{id}' not found in active catalog ('{reg_name}')"
-        ));
+        let err = missing_definition_error(&catalog, &id);
         writeln!(stderr, "{err}").ok();
         err
     })?;
@@ -763,7 +761,6 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
             return Err(err);
         }
     };
-    let reg_name = catalog.registry_name().to_string();
     if let Some(note) = reg_note {
         writeln!(stdout, "{note}")?;
     }
@@ -789,9 +786,7 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
     for locked in &ordered_packages {
         let id = PackageId::new(locked.name.clone(), locked.version.clone());
         let def = catalog.definition(&id).ok_or_else(|| {
-            let err = CliError::General(format!(
-                "package definition '{id}' not found in active catalog ('{reg_name}')"
-            ));
+            let err = missing_definition_error(&catalog, &id);
             writeln!(stderr, "{err}").ok();
             err
         })?;

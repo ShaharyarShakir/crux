@@ -1,7 +1,7 @@
 //! Implementation of the `crux fetch` command.
 
 use crate::cli::CliError;
-use crate::cli::commands::warn_legacy_locked_checksum;
+use crate::cli::commands::{missing_definition_error, warn_legacy_locked_checksum};
 use crate::cli::load_active_catalog;
 use crate::package::{PackageId, PackageName};
 use crate::project::manifest::{MANIFEST_FILENAME, Manifest};
@@ -79,9 +79,7 @@ pub fn run_fetch<W: Write, E: Write>(
         };
 
         if catalog.definition(&id).is_none() {
-            let err = CliError::General(format!(
-                "package definition '{id}' not found in active catalog ('{reg_name}')"
-            ));
+            let err = missing_definition_error(&catalog, &id);
             writeln!(stderr, "{err}").ok();
             return Err(err);
         }
@@ -166,9 +164,7 @@ pub fn run_fetch<W: Write, E: Write>(
         let mut legacy_warned = std::collections::BTreeSet::new();
         for (id, locked) in &packages_to_fetch {
             let def = catalog.definition(id).ok_or_else(|| {
-                let err = CliError::General(format!(
-                    "package definition '{id}' not found in active catalog ('{reg_name}')"
-                ));
+                let err = missing_definition_error(&catalog, id);
                 writeln!(stderr, "{err}").ok();
                 err
             })?;

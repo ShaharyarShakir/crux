@@ -5,8 +5,8 @@ use crate::build::{BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::commands::build::sort_packages_topologically;
 use crate::cli::commands::{
-    DefinitionClosure, build_configuration_for, dependency_failure, require_supported_build_system,
-    warn_legacy_locked_checksum,
+    DefinitionClosure, build_configuration_for, dependency_failure, missing_definition_error,
+    require_supported_build_system, warn_legacy_locked_checksum,
 };
 use crate::cli::load_active_catalog;
 use crate::cli::report::AcquisitionReporter;
@@ -69,10 +69,7 @@ impl PackageInstaller<'_> {
         stderr: &mut W,
     ) -> Result<InstallResult, CliError> {
         let def = self.catalog.definition(id).ok_or_else(|| {
-            let err = CliError::General(format!(
-                "package definition '{id}' not found in active catalog ('{}')",
-                self.catalog.registry_name()
-            ));
+            let err = missing_definition_error(self.catalog, id);
             writeln!(stderr, "{err}").ok();
             err
         })?;
@@ -406,9 +403,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
         for locked_pkg in &ordered_packages {
             let id = PackageId::new(locked_pkg.name.clone(), locked_pkg.version.clone());
             let def = catalog.definition(&id).ok_or_else(|| {
-                let err = CliError::General(format!(
-                    "package definition '{id}' not found in active catalog ('{reg_name}')"
-                ));
+                let err = missing_definition_error(&catalog, &id);
                 writeln!(stderr, "{err}").ok();
                 err
             })?;

@@ -11,6 +11,7 @@ use super::metadata::{
 };
 use crate::build::package_dependencies::BuildDependencies;
 use crate::build::systems::cmake::CMake;
+use crate::build::systems::meson::Meson;
 use crate::build::systems::{BuildSystemKind, PackageBuildSystem, REINSTALL_MARKER};
 use crate::build::{BuildFingerprint, BuildResult};
 use crate::core::paths::normalize_path;
@@ -75,6 +76,7 @@ pub struct CMakeInstallEngine {
     install_root: PathBuf,
     staging_root: PathBuf,
     cmake: CMake,
+    meson: Meson,
 }
 
 impl CMakeInstallEngine {
@@ -85,6 +87,7 @@ impl CMakeInstallEngine {
             install_root: install_root.into(),
             staging_root: staging_root.into(),
             cmake: CMake::default(),
+            meson: Meson::default(),
         }
     }
 
@@ -264,6 +267,7 @@ impl CMakeInstallEngine {
     ) -> Result<InstallResult, InstallError> {
         let system = match kind {
             BuildSystemKind::Cmake => PackageBuildSystem::Cmake(&self.cmake),
+            BuildSystemKind::Meson => PackageBuildSystem::Meson(&self.meson),
         };
 
         // 1. Validate build result prerequisites
