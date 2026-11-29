@@ -9,15 +9,21 @@
 //! both enums, and the compiler then points at every decision it has to make.
 
 pub(crate) mod cmake;
+pub(crate) mod meson;
 
 use self::cmake::CMake;
+use self::meson::Meson;
+use super::fingerprint::BuildFingerprint;
 use super::package_dependencies::BuildDependencies;
 use super::selection::{AmbientEnv, ToolchainSelection};
 use super::toolchain::ToolchainInfo;
 use super::{BuildError, BuildRequest, BuildResult};
 use crate::build::metadata::{BuildConfiguration, SelectedToolchain};
 use crate::install::InstallError;
+use std::io;
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
 /// Left in a package build root when a stale build was discarded, so that an
 /// installation made from it is replaced instead of reused.
@@ -27,6 +33,7 @@ pub(crate) const REINSTALL_MARKER: &str = "reinstall-required";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuildSystemKind {
     Cmake,
+    Meson,
 }
 
 impl BuildSystemKind {
@@ -35,6 +42,7 @@ impl BuildSystemKind {
     pub(crate) fn from_declared(declared: Option<&str>) -> Option<Self> {
         match declared {
             None | Some("cmake") => Some(Self::Cmake),
+            Some("meson") => Some(Self::Meson),
             Some(_) => None,
         }
     }
@@ -61,13 +69,44 @@ pub(crate) struct StepExitCodes {
 #[derive(Clone, Copy)]
 pub(crate) enum PackageBuildSystem<'a> {
     Cmake(&'a CMake),
+    Meson(&'a Meson),
 }
 
 impl PackageBuildSystem<'_> {
+    /// The cache identity of one package build.
+    pub(crate) fn fingerprint(
+        self,
+        request: &BuildRequest,
+        toolchain: &ToolchainInfo,
+        selection: &ToolchainSelection,
+        dependencies: &BuildDependencies,
+    ) -> BuildFingerprint {
+        match self {
+            Self::Cmake(_) => BuildFingerprint::compute_with_inputs(
+                &request.package_id,
+                &request.source_checksum,
+                toolchain,
+                &request.configuration,
+                &selection.fingerprint_fields(),
+                &dependencies.fingerprint_fields(),
+            ),
+            Self::Meson(_) => BuildFingerprint::compute_meson(
+                &request.package_id,
+                &request.source_checksum,
+                toolchain,
+                &request.configuration,
+                &selection.compiler_identity(),
+                &selection.fingerprint_fields(),
+                &dependencies.fingerprint_fields(),
+            ),
+        }
+    }
+
     /// Fails when `source_dir` is not a project of this build system.
     pub(crate) fn check_source(self, source_dir: &Path) -> Result<(), BuildError> {
         match self {
             Self::Cmake(cmake) => cmake.check_source(source_dir),
+            Self::Meson(meson) => meson.check_source(source_dir),
         }
     }
 
@@ -79,6 +118,7 @@ impl PackageBuildSystem<'_> {
     ) -> Result<(ToolchainInfo, ToolchainSelection), BuildError> {
         match self {
             Self::Cmake(cmake) => cmake.detect(config, ambient),
+            Self::Meson(meson) => meson.detect(config, ambient),
         }
     }
 
@@ -86,6 +126,7 @@ impl PackageBuildSystem<'_> {
     pub(crate) fn is_configured(self, build_dir: &Path) -> bool {
         match self {
             Self::Cmake(cmake) => cmake.is_configured(build_dir),
+            Self::Meson(meson) => meson.is_configured(build_dir),
         }
     }
 
@@ -100,6 +141,8 @@ impl PackageBuildSystem<'_> {
     ) -> bool {
         match self {
             Self::Cmake(cmake) => cmake.conflicts_with(selection, recorded, build_dir, config),
+            // Every input is in the fingerprint, and the tree is always reset.
+            Self::Meson(_) => false,
         }
     }
 
@@ -107,6 +150,7 @@ impl PackageBuildSystem<'_> {
     pub(crate) fn tree_needs_reset(self, selection: &ToolchainSelection, build_dir: &Path) -> bool {
         match self {
             Self::Cmake(cmake) => cmake.tree_needs_reset(selection, build_dir),
+            Self::Meson(_) => true,
         }
     }
 
@@ -117,6 +161,7 @@ impl PackageBuildSystem<'_> {
     ) -> Result<StepExitCodes, BuildError> {
         match self {
             Self::Cmake(cmake) => cmake.configure_and_build(step),
+            Self::Meson(meson) => meson.configure_and_build(step),
         }
     }
 
@@ -124,6 +169,7 @@ impl PackageBuildSystem<'_> {
     pub(crate) fn is_build_internal(self, file_name: &str) -> bool {
         match self {
             Self::Cmake(cmake) => cmake.is_build_internal(file_name),
+            Self::Meson(meson) => meson.is_build_internal(file_name),
         }
     }
 
@@ -131,6 +177,7 @@ impl PackageBuildSystem<'_> {
     pub(crate) fn check_installable(self, build_dir: &Path) -> Result<(), InstallError> {
         match self {
             Self::Cmake(cmake) => cmake.check_installable(build_dir),
+            Self::Meson(meson) => meson.check_installable(build_dir),
         }
     }
 
@@ -142,7 +189,49 @@ impl PackageBuildSystem<'_> {
     ) -> Result<(), InstallError> {
         match self {
             Self::Cmake(cmake) => cmake.install_into(build, staging_dir),
+            Self::Meson(meson) => meson.install_into(build, staging_dir),
         }
+    }
+}
+
+/// Runs one build step, streaming its complete output into `log_path`
+/// (and to the request's live observer) while keeping only a bounded
+/// tail in memory. Package builds have no time limit, as before.
+fn run_step(
+    command: &mut Command,
+    log_path: &Path,
+    display: &str,
+    request: &BuildRequest,
+) -> Result<crate::core::process::ProcessOutput, io::Error> {
+    crate::core::process::run_logged(
+        command,
+        Duration::ZERO,
+        crate::core::process::LoggedRun {
+            log_path,
+            header: format!("$ {display}\n\n"),
+            tail_limit: crate::core::process::DEFAULT_TAIL_LIMIT,
+            tee: request.output_observer.as_ref().map(|o| o.0.clone()),
+        },
+    )
+}
+
+/// The text summarized on failure: stderr when it has content, else stdout.
+fn failure_text(output: &crate::core::process::ProcessOutput) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.trim().is_empty() {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    } else {
+        stderr.into_owned()
+    }
+}
+
+fn extract_log_tail(log: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = log.lines().collect();
+    if lines.len() <= max_lines {
+        log.to_string()
+    } else {
+        let tail = &lines[lines.len() - max_lines..];
+        format!("[...]\n{}", tail.join("\n"))
     }
 }
 
@@ -151,14 +240,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn omitted_and_explicit_cmake_select_cmake_and_nothing_else_does() {
+    fn only_known_declarations_select_a_build_system() {
         for declared in [None, Some("cmake")] {
             assert_eq!(
                 BuildSystemKind::from_declared(declared),
                 Some(BuildSystemKind::Cmake)
             );
         }
-        for declared in ["meson", "autotools", "custom", "catalog-only", "CMake", ""] {
+        assert_eq!(
+            BuildSystemKind::from_declared(Some("meson")),
+            Some(BuildSystemKind::Meson)
+        );
+        for declared in ["autotools", "custom", "catalog-only", "CMake", "Meson", ""] {
             assert_eq!(BuildSystemKind::from_declared(Some(declared)), None);
         }
     }

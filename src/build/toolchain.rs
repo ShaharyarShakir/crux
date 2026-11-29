@@ -10,12 +10,39 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Information about the detected build toolchain (used by package build engine).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolchainInfo {
+    /// Build system or adapter name (e.g. "cmake", "meson").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_system: Option<String>,
+    /// Build-system-neutral version string of the primary build tool (e.g. "cmake 3.31.0", "meson 1.10.2").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_tool_version: Option<String>,
+    /// Build-system-neutral name/version of the underlying build backend or generator (e.g. "Unix Makefiles", "ninja 1.13.2").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Kept for backward compatibility and fingerprint computation.
+    #[serde(default)]
     pub cmake_version: String,
     pub c_compiler_version: Option<String>,
     pub cxx_compiler_version: Option<String>,
+    /// Kept for backward compatibility and fingerprint computation.
+    #[serde(default)]
     pub generator: String,
+}
+
+impl ToolchainInfo {
+    /// Returns the build-system-neutral version string of the primary build tool.
+    pub fn build_tool_version(&self) -> &str {
+        self.build_tool_version
+            .as_deref()
+            .unwrap_or(&self.cmake_version)
+    }
+
+    /// Returns the build-system-neutral backend or generator name.
+    pub fn backend(&self) -> &str {
+        self.backend.as_deref().unwrap_or(&self.generator)
+    }
 }
 
 /// Known compiler families.

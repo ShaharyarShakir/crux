@@ -53,7 +53,7 @@ pub(crate) struct CompilerDeclarations<'a> {
     /// As `c`, for C++.
     pub cxx: Option<(&'static str, &'a str)>,
     /// Environment variable naming a toolchain file.
-    pub toolchain_file_variable: &'static str,
+    pub toolchain_file_variable: Option<&'static str>,
     /// Whether the options themselves name a toolchain file.
     pub declares_toolchain_file: bool,
 }
@@ -84,7 +84,7 @@ pub(crate) struct ToolchainSelection {
     search_paths: BTreeMap<&'static str, (Option<OsString>, bool)>,
     /// A toolchain file may choose the compilers itself.
     toolchain_file: bool,
-    toolchain_file_variable: &'static str,
+    toolchain_file_variable: Option<&'static str>,
     ambient: Option<AmbientEnv>,
 }
 
@@ -107,7 +107,10 @@ impl ToolchainSelection {
         };
         let path_var = lookup("PATH");
         let toolchain_file = declared.declares_toolchain_file
-            || lookup(declared.toolchain_file_variable).is_some_and(|v| !v.is_empty());
+            || declared
+                .toolchain_file_variable
+                .and_then(lookup)
+                .is_some_and(|v| !v.is_empty());
 
         let choose = |language: &Language,
                       definition: Option<(&'static str, &str)>,
@@ -151,6 +154,36 @@ impl ToolchainSelection {
     /// The value of a search path variable the build inherits.
     pub(crate) fn search_path(&self, key: &str) -> Option<&OsString> {
         self.search_paths.get(key)?.0.as_ref()
+    }
+
+    /// Every selected compiler, default or not, with its arguments and target.
+    pub(crate) fn compiler_identity(&self) -> Vec<(&'static str, Vec<u8>)> {
+        let mut fields = Vec::new();
+        for (path_label, arg_label, target_label, choice) in [
+            ("c.path", "c.arg", "c.target", &self.c),
+            ("cxx.path", "cxx.arg", "cxx.target", &self.cxx),
+        ] {
+            let Some(compiler) = &choice.compiler else {
+                continue;
+            };
+            fields.push((
+                path_label,
+                compiler.path.as_os_str().as_encoded_bytes().to_vec(),
+            ));
+            for arg in &compiler.args {
+                fields.push((arg_label, arg.as_bytes().to_vec()));
+            }
+            let target = Command::new(&compiler.path)
+                .args(&compiler.args)
+                .arg("-dumpmachine")
+                .output()
+                .ok()
+                .filter(|output| output.status.success());
+            if let Some(output) = target {
+                fields.push((target_label, output.stdout.trim_ascii().to_vec()));
+            }
+        }
+        fields
     }
 
     /// Bytes appended to the build fingerprint. Empty for a clean environment
@@ -197,7 +230,10 @@ impl ToolchainSelection {
             set(command, key, value.as_ref());
         }
         if let Some(ambient) = &self.ambient {
-            for key in ["CC", "CXX", self.toolchain_file_variable] {
+            for key in ["CC", "CXX"]
+                .into_iter()
+                .chain(self.toolchain_file_variable)
+            {
                 set(command, key, ambient.get(OsStr::new(key)));
             }
             if let Some(path) = ambient.get(OsStr::new("PATH")) {

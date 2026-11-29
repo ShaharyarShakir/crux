@@ -68,6 +68,31 @@ pub fn build_failure_diagnostic(err: &BuildError, package: &str) -> Option<Diagn
             build_dir,
             summary,
         ),
+        BuildError::MesonFailed {
+            stage,
+            exit_code,
+            log_path,
+            command,
+            build_dir,
+            summary,
+        } => (
+            if *stage == "setup" {
+                "Meson setup"
+            } else {
+                "compilation and linking (meson compile)"
+            },
+            if *stage == "setup" {
+                "package configuration failed"
+            } else {
+                "package compilation failed"
+            },
+            "Meson",
+            exit_code,
+            log_path,
+            command,
+            build_dir,
+            summary,
+        ),
         BuildError::SanitizerUnsupported {
             compiler,
             sanitizers,
@@ -107,6 +132,11 @@ pub fn build_failure_diagnostic(err: &BuildError, package: &str) -> Option<Diagn
         Some(code) => format!("{tool} exited with status {code}."),
         None => format!("{tool} was terminated by a signal."),
     };
+    let output_name = if matches!(err, BuildError::MesonFailed { .. }) {
+        "Meson"
+    } else {
+        "CMake"
+    };
     let mut diagnostic = Diagnostic::error(title)
         .field("package", package)
         .field("stage", stage)
@@ -118,13 +148,17 @@ pub fn build_failure_diagnostic(err: &BuildError, package: &str) -> Option<Diagn
         diagnostic = diagnostic.command(command.clone());
     }
     diagnostic = diagnostic
-        .note("the original CMake and compiler output follows, unmodified")
+        .note(format!(
+            "the original {output_name} and compiler output follows, unmodified"
+        ))
         .help(format!(
             "inspect the build directory or the complete log at {}",
             log_path.display()
         ));
     if ui::verbosity() < ui::Verbosity::VeryVerbose {
-        diagnostic = diagnostic.help("re-run with -vv to stream CMake and compiler output live");
+        diagnostic = diagnostic.help(format!(
+            "re-run with -vv to stream {output_name} and compiler output live"
+        ));
     }
     Some(diagnostic)
 }
@@ -143,8 +177,9 @@ pub fn write_build_failure<E: Write + ?Sized>(
         return Ok(());
     };
     ui::emit(stderr, &diagnostic)?;
-    if let BuildError::ConfigureFailed { log_path, .. } | BuildError::BuildFailed { log_path, .. } =
-        err
+    if let BuildError::ConfigureFailed { log_path, .. }
+    | BuildError::BuildFailed { log_path, .. }
+    | BuildError::MesonFailed { log_path, .. } = err
     {
         write_original_output(stderr, log_path)?;
     }

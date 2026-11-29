@@ -3,20 +3,19 @@
 //!
 //! Application projects are built by [`crate::build::app`], not by this adapter.
 
-use super::{BuildStep, StepExitCodes};
+use super::{BuildStep, StepExitCodes, extract_log_tail, failure_text, run_step};
 use crate::build::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolchain};
 use crate::build::selection::{
     AmbientEnv, CompilerDeclarations, ToolchainSelection, same_compiler,
 };
 use crate::build::toolchain::ToolchainInfo;
-use crate::build::{BuildError, BuildRequest, BuildResult};
+use crate::build::{BuildError, BuildResult};
 use crate::install::{InstallError, promote_unwrapped_prefix};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 const C_COMPILER: &str = "CMAKE_C_COMPILER";
 const CXX_COMPILER: &str = "CMAKE_CXX_COMPILER";
@@ -103,12 +102,15 @@ impl CMake {
             &CompilerDeclarations {
                 c: definition(C_COMPILER),
                 cxx: definition(CXX_COMPILER),
-                toolchain_file_variable: TOOLCHAIN_FILE,
+                toolchain_file_variable: Some(TOOLCHAIN_FILE),
                 declares_toolchain_file: definition(TOOLCHAIN_FILE).is_some(),
             },
         )?;
 
         let toolchain = ToolchainInfo {
+            build_system: Some("cmake".to_string()),
+            build_tool_version: Some(cmake_version.clone()),
+            backend: Some(generator.clone()),
             cmake_version,
             c_compiler_version: selection.c.version.clone(),
             cxx_compiler_version: selection.cxx.version.clone(),
@@ -388,47 +390,6 @@ fn has_command(cmd: &str) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
-}
-
-/// Runs one CMake step, streaming its complete output into `log_path`
-/// (and to the request's live observer) while keeping only a bounded
-/// tail in memory. Package builds have no time limit, as before.
-fn run_step(
-    command: &mut Command,
-    log_path: &Path,
-    display: &str,
-    request: &BuildRequest,
-) -> Result<crate::core::process::ProcessOutput, io::Error> {
-    crate::core::process::run_logged(
-        command,
-        Duration::ZERO,
-        crate::core::process::LoggedRun {
-            log_path,
-            header: format!("$ {display}\n\n"),
-            tail_limit: crate::core::process::DEFAULT_TAIL_LIMIT,
-            tee: request.output_observer.as_ref().map(|o| o.0.clone()),
-        },
-    )
-}
-
-/// The text summarized on failure: stderr when it has content, else stdout.
-fn failure_text(output: &crate::core::process::ProcessOutput) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.trim().is_empty() {
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    } else {
-        stderr.into_owned()
-    }
-}
-
-fn extract_log_tail(log: &str, max_lines: usize) -> String {
-    let lines: Vec<&str> = log.lines().collect();
-    if lines.len() <= max_lines {
-        log.to_string()
-    } else {
-        let tail = &lines[lines.len() - max_lines..];
-        format!("[...]\n{}", tail.join("\n"))
-    }
 }
 
 /// The `-D` arguments that make CMake use the fingerprinted compilers.
