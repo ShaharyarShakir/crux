@@ -35,7 +35,7 @@ Instructions for maintainers and contributors who change registry data.
 Release process material and published notes.
 
 - [Release Checklist](releases/release-checklist.md)
-- [v0.3.0 Release Notes](releases/v0.3.0-release-notes.md)
+- [v0.2.2 Release Notes](releases/v0.2.2-release-notes.md)
 - [v0.2.1 Release Notes](releases/v0.2.1-release-notes.md)
 - [v0.2.0 Release Notes](releases/v0.2.0-release-notes.md)
 - [v0.1.0 Release Notes](releases/v0.1.0-release-notes.md)
@@ -44,17 +44,18 @@ Release process material and published notes.
 
 These documents record implementation decisions, verification evidence, audits, and historical milestone results. They are not user-facing guides.
 
-- [Architecture Audit](reports/architecture-audit.md)
-- [Dependency Management Report](reports/dependency-management-report.md)
-- [Project Initialization Report](reports/project-initialization-report.md)
-- [Application Build Report](reports/application-build-report.md)
-- [Application Execution Report](reports/application-execution-report.md)
-- [Toolchain Configuration Report](reports/toolchain-configuration-report.md)
-- [Package Ecosystem Expansion Report](reports/package-ecosystem-expansion-report.md)
-- [Registry Resolution and Ad-hoc Run Report](reports/registry-resolution-and-adhoc-run-report.md)
-- [Project Import & Migration Report](reports/project-import-migration-report.md)
-- [M24 Direct Sources & Release Report](reports/m24-direct-sources-and-release-report.md) — Includes the v0.2.1 hotfix amendment.
-- [Release Readiness Audit](reports/release-readiness-audit.md)
+- [Architecture Audit](reports/codebase-architecture-audit.md)
+- [Dependency Management Report](reports/dependency-management-and-application-integration.md)
+- [Project Initialization Report](reports/project-initialization-and-standard-layout.md)
+- [Application Build Report](reports/application-build-engine.md)
+- [Application Execution Report](reports/crux-run-application-execution.md)
+- [Toolchain Configuration Report](reports/project-configuration-and-toolchain-detection.md)
+- [Package Ecosystem Expansion Report](reports/package-ecosystem-expansion.md)
+- [Registry Resolution and Ad-hoc Run Report](reports/registry-resolution-and-adhoc-run.md)
+- [Project Import & Migration Report](reports/existing-project-import-and-migration.md)
+- [M24 Direct Sources & Release Report](reports/direct-sources-and-release-readiness.md) — Includes the v0.2.1 hotfix amendment.
+- [Release Readiness Audit](reports/v0.1.0-release-readiness-audit.md)
 - [v0.1.0 Release Audit](reports/v0.1.0-release-audit.md)
 - [v0.1.0 Release Report](reports/v0.1.0-release-report.md)
-- [Website Redesign Report](reports/website-redesign-report.md)
+- [Website Redesign Report](reports/website-redesign-architecture-and-verification.md)
+- [M6 Registry Compatibility & Meson Package Definitions](reports/m6-registry-compatibility-and-meson-package-definitions.md)

@@ -12,7 +12,7 @@ Usage:
 ```
 
 - `-h, --help`: Display help information
-- `-V, --version`: Display Crux version (for example, `crux 0.2.1`)
+- `-V, --version`: Display Crux version (for example, `crux 0.2.2`)
 - `--color <auto|always|never>`: Control colored diagnostics. Precedence: `--color always/never` > `CLICOLOR_FORCE` > `NO_COLOR` > terminal detection.
 - `-q, --quiet`: Suppress routine progress; errors and warnings remain.
 - `-v, --verbose` / `-vv`: More detail, and with `-vv`, live CMake and compiler output.

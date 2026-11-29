@@ -1,7 +1,7 @@
 # Direct Package Sources
 
 **Document Status**: Current  
-**Version**: 0.2.1  
+**Version**: 0.2.2  
 **Applies To**: `crux add`, `crux lock`, `crux fetch`, `crux build`, `crux install`, `crux integrate cmake`
 
 ---
