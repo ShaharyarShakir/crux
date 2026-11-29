@@ -529,6 +529,8 @@ impl AppBuildEngine {
         let dependency_link_directories = model.dependencies.link_directories();
         let dependency_link_libraries = model.dependencies.link_libraries();
         let dependency_runtime_directories = model.dependencies.runtime_directories();
+        let dependency_compile_options = model.dependencies.compile_options();
+        let dependency_link_options = model.dependencies.link_options();
 
         let generated_content = generate_app_cmakelists(&AppCMakeConfig {
             project_root: &model.project_root,
@@ -545,6 +547,8 @@ impl AppBuildEngine {
             dependency_link_directories: &dependency_link_directories,
             dependency_link_libraries: &dependency_link_libraries,
             dependency_runtime_directories: &dependency_runtime_directories,
+            dependency_compile_options: &dependency_compile_options,
+            dependency_link_options: &dependency_link_options,
             build_settings: &model.config.build,
         })?;
         write_if_changed(
@@ -580,6 +584,23 @@ impl AppBuildEngine {
         }
         if verbose {
             configure.arg("--log-level=VERBOSE");
+        }
+
+        let mut all_pkg_config_dirs = std::collections::BTreeSet::new();
+        for dep in &model.dependencies.dependencies {
+            let lib_pkg = dep.install_dir.join("lib").join("pkgconfig");
+            if lib_pkg.is_dir() {
+                all_pkg_config_dirs.insert(lib_pkg);
+            }
+            let share_pkg = dep.install_dir.join("share").join("pkgconfig");
+            if share_pkg.is_dir() {
+                all_pkg_config_dirs.insert(share_pkg);
+            }
+        }
+        let pkg_dirs_vec: Vec<PathBuf> = all_pkg_config_dirs.into_iter().collect();
+        let app_pkg_config_path = crate::build::pkg_config::build_pkg_config_path(&pkg_dirs_vec);
+        if let Some(ref path) = app_pkg_config_path {
+            configure.env("PKG_CONFIG_PATH", path);
         }
 
         let configure_command = describe_command(&configure);
@@ -618,6 +639,9 @@ impl AppBuildEngine {
             .arg(model.profile.as_cmake_build_type());
         if verbose {
             build.arg("--verbose");
+        }
+        if let Some(ref path) = app_pkg_config_path {
+            build.env("PKG_CONFIG_PATH", path);
         }
 
         let build_command = describe_command(&build);

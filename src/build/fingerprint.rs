@@ -138,6 +138,72 @@ impl BuildFingerprint {
         Self(format!("sha256:{digest}"))
     }
 
+    /// The fingerprint of a Meson package build. Its labelled, versioned
+    /// format cannot collide with the CMake one.
+    pub(crate) fn compute_meson(
+        package_id: &PackageId,
+        source_checksum: &Checksum,
+        toolchain: &ToolchainInfo,
+        config: &BuildConfiguration,
+        compilers: &[(&str, Vec<u8>)],
+        environment: &[(&str, &[u8])],
+        dependencies: &[(&str, &[u8])],
+    ) -> Self {
+        let mut hasher = Sha256::new();
+        let mut field = |label: &str, value: &[u8]| {
+            hasher.update(label.as_bytes());
+            hasher.update(b"=");
+            hasher.update(value.len().to_string().as_bytes());
+            hasher.update(b":");
+            hasher.update(value);
+            hasher.update(b"\n");
+        };
+        field("format", b"crux-pkg-meson-v1");
+        field("name", package_id.name().as_str().as_bytes());
+        field("version", package_id.version().to_string().as_bytes());
+        field("source", source_checksum.digest().as_bytes());
+        field("profile", config.profile.as_str().as_bytes());
+        field("meson", toolchain.cmake_version.as_bytes());
+        field("ninja", toolchain.generator.as_bytes());
+        for (label, version) in [
+            ("c.version", &toolchain.c_compiler_version),
+            ("cxx.version", &toolchain.cxx_compiler_version),
+        ] {
+            if let Some(version) = version {
+                field(label, version.as_bytes());
+            }
+        }
+        for (label, value) in compilers {
+            field(label, value);
+        }
+        field(
+            "shared",
+            if config.build_shared_libs == Some(true) {
+                b"1"
+            } else {
+                b"0"
+            },
+        );
+        // Meson options are order-sensitive and may override earlier ones.
+        for arg in &config.meson_args {
+            field("meson_args", arg.as_bytes());
+        }
+        for (key, value) in &config.extra_env {
+            field("env.key", key.as_bytes());
+            field("env.value", value.as_bytes());
+        }
+        // The section markers keep ambient values apart from dependencies.
+        field("section", b"environment");
+        for (label, value) in environment {
+            field(label, value);
+        }
+        field("section", b"dependencies");
+        for (label, value) in dependencies {
+            field(label, value);
+        }
+        Self(format!("sha256:{:x}", hasher.finalize()))
+    }
+
     /// Returns the full fingerprint string (`sha256:<64 hex>`).
     pub fn as_str(&self) -> &str {
         &self.0
@@ -260,11 +326,13 @@ mod tests {
             c_compiler_version: Some("gcc (GCC) 14.2.0".to_string()),
             cxx_compiler_version: Some("g++ (GCC) 14.2.0".to_string()),
             generator: "Unix Makefiles".to_string(),
+            ..Default::default()
         };
         let config = BuildConfiguration {
             profile: crate::build::BuildProfile::Debug,
             generator: Some("Unix Makefiles".to_string()),
             cmake_args: vec!["-DSECOND=2".into(), "-DFIRST=1".into()],
+            meson_args: Vec::new(),
             c_compiler: Some("/opt/toolchains/char-gcc/cc".into()),
             cxx_compiler: Some("/opt/toolchains/char-gcc/c++".into()),
             jobs: Some(8),
@@ -282,6 +350,31 @@ mod tests {
         let digest =
             BuildFingerprint::compute_with_inputs(&id, &checksum, &toolchain, &config, &[], &[]);
         assert_eq!(digest.as_str(), PACKAGE_GOLDEN);
+    }
+
+    #[test]
+    fn cmake_fingerprint_ignores_meson_args() {
+        let (id, checksum, toolchain, mut config) = package_golden_inputs();
+        config.meson_args = vec!["-Dwould_only_affect_meson=1".into()];
+        let digest =
+            BuildFingerprint::compute_with_inputs(&id, &checksum, &toolchain, &config, &[], &[]);
+        assert_eq!(digest.as_str(), PACKAGE_GOLDEN);
+    }
+
+    #[test]
+    fn meson_args_are_fingerprinted_in_declared_order() {
+        let (id, checksum, mut toolchain, mut config) = package_golden_inputs();
+        toolchain.cmake_version = "meson 1.12.1".to_string();
+        toolchain.generator = "ninja 1.13.2".to_string();
+        let mut meson_digest = |args: &[&str]| {
+            config.meson_args = args.iter().map(|s| s.to_string()).collect();
+            BuildFingerprint::compute_meson(&id, &checksum, &toolchain, &config, &[], &[], &[])
+        };
+
+        let first = meson_digest(&["-Dfirst=1", "-Dsecond=2"]);
+        assert_eq!(first, meson_digest(&["-Dfirst=1", "-Dsecond=2"]));
+        assert_ne!(first, meson_digest(&[]));
+        assert_ne!(first, meson_digest(&["-Dsecond=2", "-Dfirst=1"]));
     }
 
     /// Computed outside Rust from the same byte stream plus the dependency

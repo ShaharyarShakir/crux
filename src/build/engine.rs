@@ -7,6 +7,7 @@ use super::package_dependencies::BuildDependencies;
 use super::pipeline::PackagePipeline;
 use super::selection::AmbientEnv;
 use super::systems::cmake::CMake;
+use super::systems::meson::Meson;
 use super::systems::{BuildSystemKind, PackageBuildSystem};
 use super::toolchain::ToolchainInfo;
 use crate::lock::Checksum;
@@ -88,6 +89,7 @@ pub trait BuildEngine {
 pub struct CMakeBuildEngine {
     builds_root: PathBuf,
     cmake: CMake,
+    meson: Meson,
     ambient_env: Option<AmbientEnv>,
 }
 
@@ -97,6 +99,7 @@ impl CMakeBuildEngine {
         Self {
             builds_root: builds_root.into(),
             cmake: CMake::default(),
+            meson: Meson::default(),
             ambient_env: None,
         }
     }
@@ -121,13 +124,17 @@ impl CMakeBuildEngine {
 
     /// Overrides the default C compiler binary.
     pub fn with_c_compiler(mut self, bin: impl Into<PathBuf>) -> Self {
-        self.cmake.c_compiler = Some(bin.into());
+        let bin = bin.into();
+        self.meson.c_compiler = Some(bin.clone());
+        self.cmake.c_compiler = Some(bin);
         self
     }
 
     /// Overrides the default C++ compiler binary.
     pub fn with_cxx_compiler(mut self, bin: impl Into<PathBuf>) -> Self {
-        self.cmake.cxx_compiler = Some(bin.into());
+        let bin = bin.into();
+        self.meson.cxx_compiler = Some(bin.clone());
+        self.cmake.cxx_compiler = Some(bin);
         self
     }
 
@@ -150,6 +157,7 @@ impl CMakeBuildEngine {
             builds_root: &self.builds_root,
             system: match kind {
                 BuildSystemKind::Cmake => PackageBuildSystem::Cmake(&self.cmake),
+                BuildSystemKind::Meson => PackageBuildSystem::Meson(&self.meson),
             },
             ambient: self.ambient_env.as_ref(),
         }

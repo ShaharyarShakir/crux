@@ -45,6 +45,10 @@ pub struct AppDependency {
     pub link_libraries: Vec<PathBuf>,
     /// Directories containing shared libraries needed at runtime.
     pub runtime_directories: Vec<PathBuf>,
+    /// Compiler flags (e.g. from pkg-config) attached to the application target.
+    pub compile_options: Vec<String>,
+    /// Linker flags (e.g. from pkg-config) attached to the application target.
+    pub link_options: Vec<String>,
 }
 
 /// The complete, deterministically ordered dependency link plan.
@@ -95,6 +99,31 @@ impl AppDependencyPlan {
                 .flat_map(|d| d.runtime_directories.iter()),
         )
     }
+
+    /// Collects all compiler options in link order, de-duplicated.
+    pub fn compile_options(&self) -> Vec<String> {
+        dedup_strings_in_order(
+            self.dependencies
+                .iter()
+                .flat_map(|d| d.compile_options.iter()),
+        )
+    }
+
+    /// Collects all linker options in link order, de-duplicated.
+    pub fn link_options(&self) -> Vec<String> {
+        dedup_strings_in_order(self.dependencies.iter().flat_map(|d| d.link_options.iter()))
+    }
+}
+
+fn dedup_strings_in_order<'a>(items: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        if seen.insert(item.clone()) {
+            out.push(item.clone());
+        }
+    }
+    out
 }
 
 fn dedup_in_order<'a>(items: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
@@ -165,8 +194,8 @@ pub fn plan_app_dependencies(
         }
     }
 
-    let mut dependencies = Vec::with_capacity(ordered_names.len());
-    for name in ordered_names {
+    let mut validated_packages = Vec::with_capacity(ordered_names.len());
+    for name in &ordered_names {
         let locked = locked_by_name
             .get(name.as_str())
             .expect("locked package presence validated above");
@@ -187,18 +216,38 @@ pub fn plan_app_dependencies(
             ),
         })?;
 
-        dependencies.push(build_link_entry(validated)?);
+        validated_packages.push(validated);
+    }
+
+    // Discover all pkg-config directories across dependencies and construct PKG_CONFIG_PATH
+    let mut all_pkg_config_dirs = BTreeSet::new();
+    for pkg in &validated_packages {
+        all_pkg_config_dirs.extend(crate::build::pkg_config::discover_pkg_config_dirs(
+            &pkg.install_dir,
+            &pkg.metadata.installed_files,
+        ));
+    }
+    let pkg_config_dirs_vec: Vec<PathBuf> = all_pkg_config_dirs.into_iter().collect();
+    let pkg_config_path = crate::build::pkg_config::build_pkg_config_path(&pkg_config_dirs_vec);
+
+    let mut dependencies = Vec::with_capacity(validated_packages.len());
+    for validated in validated_packages {
+        dependencies.push(build_link_entry(validated, pkg_config_path.as_deref())?);
     }
 
     Ok(AppDependencyPlan { dependencies })
 }
 
-fn build_link_entry(validated: ValidatedPackageInstallation) -> Result<AppDependency, BuildError> {
+fn build_link_entry(
+    validated: ValidatedPackageInstallation,
+    pkg_config_path: Option<&std::ffi::OsStr>,
+) -> Result<AppDependency, BuildError> {
     let install_dir = validated.install_dir.clone();
     let files = &validated.metadata.installed_files;
+    let package_name = validated.package_id.name();
 
-    let include_dirs = derive_include_dirs(&install_dir, files);
-    let (link_libraries, runtime_directories) = derive_link_libraries(&install_dir, files);
+    let mut include_dirs = derive_include_dirs(&install_dir, files);
+    let (mut link_libraries, runtime_directories) = derive_link_libraries(&install_dir, files);
 
     let mut link_directories = BTreeSet::new();
     for lib in &link_libraries {
@@ -207,7 +256,56 @@ fn build_link_entry(validated: ValidatedPackageInstallation) -> Result<AppDepend
         }
     }
 
-    let package_name = validated.package_id.name();
+    let mut compile_options = Vec::new();
+    let mut link_options = Vec::new();
+
+    // Query pkg-config metadata if .pc files are present
+    let pc_files = crate::build::pkg_config::find_package_pc_files(files);
+    if let Some((module_name, pc_rel_path)) =
+        crate::build::pkg_config::select_pc_module_name(package_name.as_str(), &pc_files)
+    {
+        if let Some(pkg_meta) = crate::build::pkg_config::query_pkg_config_metadata(
+            &module_name,
+            pkg_config_path,
+            &install_dir,
+            Some(&pc_rel_path),
+        ) {
+            for warning in &pkg_meta.warnings {
+                let diagnostic = match warning {
+                    crate::build::pkg_config::PkgConfigWarning::UnresolvedRequirement {
+                        requirement_field,
+                        module,
+                    } => crate::ui::Diagnostic::warning("pkg-config requirement not resolved")
+                        .field("package", package_name.as_str())
+                        .field("declared in", *requirement_field)
+                        .field("module", module.clone())
+                        .message(format!("{warning}; its flags are not included"))
+                        .help("install the module or make its .pc file discoverable through PKG_CONFIG_PATH"),
+                };
+                let mut stderr = std::io::stderr();
+                let _ = crate::ui::emit(&mut stderr, &diagnostic);
+            }
+            for inc in pkg_meta.include_dirs {
+                if !include_dirs.contains(&inc) {
+                    include_dirs.push(inc);
+                }
+            }
+            for link_dir in pkg_meta.link_directories {
+                link_directories.insert(link_dir);
+            }
+            // Bare `-l` names cover libraries the inventory cannot see, such
+            // as transitive private dependencies of a static library.
+            for library in pkg_meta.link_libraries {
+                let library = PathBuf::from(library);
+                if !link_libraries.contains(&library) {
+                    link_libraries.push(library);
+                }
+            }
+            compile_options.extend(pkg_meta.compile_options);
+            link_options.extend(pkg_meta.link_options);
+        }
+    }
+
     if PackageName::new(package_name.as_str()).is_err() {
         return Err(BuildError::SecurityViolation(format!(
             "validated installation contains an invalid package name '{package_name}'"
@@ -223,6 +321,8 @@ fn build_link_entry(validated: ValidatedPackageInstallation) -> Result<AppDepend
         link_directories: link_directories.into_iter().collect(),
         link_libraries,
         runtime_directories,
+        compile_options,
+        link_options,
     })
 }
 
