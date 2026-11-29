@@ -4,7 +4,7 @@ This guide lists the M22 target catalog for the official Crux registry. The regi
 
 M22 registers **50 distinct packages** and **53 concrete versions**. The three additional versions are retained v0.1.0 compatibility entries (`fmt 11.0.2`, `zlib 1.3.0`, and `catch2 3.7.1`).
 
-> **Verification scope:** Linux x86_64, Debug and Release profiles, upstream CMake backend only. "Catalog only" means the exact archive, URL, and SHA-256 are registered, but Crux cannot yet build the package because its upstream build system is not CMake or it has not completed the M22 verification matrix.
+> **Verification scope:** Linux x86_64, Debug and Release profiles. The registered verified entries use CMake. Meson is a supported dependency build system in the current engine and is verified with local fixtures (Meson 1.10+, Ninja 1.13+), but no official catalog entry declares it yet. "Catalog only" means the exact archive, URL, and SHA-256 are registered, but the entry has not completed the verification matrix for a supported build system; `crux build` and `crux install` reject it with an explicit diagnostic.
 
 | Category | Package | Version(s) Added | Status |
 |---|---|---|---|
@@ -61,7 +61,7 @@ M22 registers **50 distinct packages** and **53 concrete versions**. The three a
 
 *Status legend*:
 
-- **Verified** — discoverable, downloaded from the exact upstream archive, SHA-256 verified, CMake-configured, built, installed, integrated, and consumed by at least one M22 reference application.
+- **Verified** — discoverable, downloaded from the exact upstream archive, SHA-256 verified, configured and built with a supported build system, installed, integrated, and consumed by at least one reference application.
 - **Catalog only** — discoverable with an exact upstream URL and verified SHA-256 digest, but not buildable by Crux today. `crux build` and `crux install` reject these entries with an explicit diagnostic.
 - **Deferred** — recorded in the target catalog but intentionally not registered because the source is a toolchain/runtime replacement or a build environment rather than a normal linkable C/C++ library.
 
@@ -71,7 +71,7 @@ Registry directory names are canonical. `catch2` is lowercase; `CLI11`, `OpenSSL
 
 ## Dependency graph policy
 
-M22 does not invent dependency edges. Every verified package declares an empty `[dependencies]` table in its `package.toml`; the resolver therefore produces a flat, deterministic graph with one node per selected package. Reports in [`docs/reports/package-ecosystem-expansion-report.md`](../reports/package-ecosystem-expansion-report.md) record exact versions, archive references, digests, and verification results.
+M22 does not invent dependency edges. Every verified package declares an empty `[dependencies]` table in its `package.toml`; the resolver therefore produces a flat, deterministic graph with one node per selected package. Reports in [`docs/reports/package-ecosystem-expansion.md`](../reports/package-ecosystem-expansion.md) record exact versions, archive references, digests, and verification results.
 
 ## Adding a package
 
@@ -81,4 +81,14 @@ See [`docs/contributing/official-registry.md`](../contributing/official-registry
 - a real upstream archive URL;
 - a SHA-256 digest computed from that exact downloaded archive;
 - the upstream repository/homepage where available;
-- `system = "cmake"` only after the package passes the full verification matrix.
+- `system = "cmake"` or `system = "meson"` only after the package passes the full verification matrix on a released Crux version.
+
+Meson support is available in the build engine, but no official catalog entry may declare `system = "meson"` until a Crux release containing Meson support has been published. Until then, packages that need Meson remain `catalog-only` (as `libdrm` does), so released Crux versions never advertise packages they cannot build. Adding a Meson package to the official registry is a release task, not a build-engine task.
+
+## Package definition compatibility
+
+`package.toml` uses one compatibility mechanism: the optional numeric `[package] schema_version` field. Omitting it means the current schema (2). Schema 1 is the pre-Meson definition format and cannot declare `meson_args`. Schema 2 adds optional `[build] meson_args`, an argv-only list of Meson options kept in declared order; it never accepts shell strings or concatenated options. Crux rejects `--prefix`, `--libdir`, `--default-library`, `--wrap-mode`, and the other options it owns with an actionable error.
+
+A definition that declares a schema version newer than this client supports is skipped during registry loading. The rest of the registry remains available, and selecting that exact package produces a package-specific message telling the user to upgrade Crux or choose an older version. Do not add a minimum-client field, required-feature list, or other overlapping compatibility marker. Do not repurpose `cmake_args` for Meson options.
+
+Because released older clients reject unknown keys, a definition that uses `meson_args` must not be added to the official registry until the release that understands schema 2. Local path packages and test fixtures may use it immediately because they are parsed only by the current client.

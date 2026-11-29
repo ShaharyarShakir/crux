@@ -84,7 +84,7 @@ Crux adheres to strict separation of concerns, organized into the following modu
 - **`git.rs`**: `GitRegistry` implementation of `PackageCatalog` and safe shell-free `git` subprocess execution (`GitOps`).
 - **`config.rs`**: Persistent configuration models (`CruxConfig`, `RegistryConfig`, `config.toml`).
 
-**M22 official catalog**: the in-tree `registry/` directory now contains 50 canonical package identities and 53 concrete versions. `[build].system` is recorded as `cmake` for the verified tier and `catalog-only` for discoverable-but-unsupported entries. CLI build/install paths reject non-CMake definitions before acquisition, keeping the build engine strictly CMake-only while allowing the registry to document a broader C/C++ ecosystem. The reference applications under `examples/m22/` — five C++ applications plus the pure C `c-zlib-roundtrip` application — exercise verified packages end to end, and `tests/official_registry.rs` provides offline-safe catalog consistency checks. See `docs/guides/official-package-catalog.md` and `docs/reports/package-ecosystem-expansion-report.md`.
+**M22 official catalog**: the in-tree `registry/` directory now contains 50 canonical package identities and 53 concrete versions. `[build].system` is recorded as `cmake` for the verified tier and `catalog-only` for discoverable-but-unsupported entries. CLI build/install paths reject non-CMake definitions before acquisition, keeping the build engine strictly CMake-only while allowing the registry to document a broader C/C++ ecosystem. The reference applications under `examples/m22/` — five C++ applications plus the pure C `c-zlib-roundtrip` application — exercise verified packages end to end, and `tests/official_registry.rs` provides offline-safe catalog consistency checks. See `docs/guides/official-package-catalog.md` and `docs/reports/package-ecosystem-expansion.md`.
 
 ### F. Source Acquisition, Verification, and Extraction (`src/source/`)
 - **`download.rs`**: Streaming HTTP/HTTPS download with inline SHA-256 calculation and security scheme enforcement.
@@ -105,6 +105,7 @@ Direct sources do not bypass the resolver: `ActiveCatalog` implements `PackageCa
 - **`pipeline.rs`**: Package build lifecycle independent of the build system: fingerprint, directory layout, cache validation, artifact collection and build metadata.
 - **`systems/mod.rs`**: Closed build-system selection (`BuildSystemKind`) and dispatch (`PackageBuildSystem`).
 - **`systems/cmake.rs`**: The CMake adapter for packages: tool discovery, configure, build and install commands, and build-tree inspection.
+- **`systems/meson.rs`**: The Meson adapter for packages (Ninja backend): tool discovery, setup, compile and install commands.
 - **`discovery.rs`**: Recursive application source discovery with deterministic ordering, header filtering, language-mismatch rejection, and symlink confinement. `discover_sources` preserves canonical `src/`-only behavior; `discover_sources_with_roots` supports safe source roots recorded by `crux import` and conventional `source/`, `app/`, or root-level layouts when no `src/` exists.
 - **`generator.rs`**: Deterministic internal CMake project generation for applications (`AppCMakeConfig`, `generate_app_cmakelists`), including CMake string escaping and standard selection.
 - **`app.rs`**: Application build planning and execution (`AppBuildModel`, `AppBuildEngine`, `AppTarget`, `AppBuildLayout`). Separates prepare, generate, configure/compile, and report stages while reusing M17 project config and M18 toolchain detection.
@@ -330,35 +331,39 @@ Crux delivers an end-to-end dependency management workflow that seamlessly conne
   - The import report distinguishes detected facts, assumptions, limitations, created files, preserved files, and next steps.
   - Makefile and CMake compatibility limits are reported explicitly, and dry runs print the proposed manifest without writing files.
 
-See `docs/guides/import-existing-projects.md` and `docs/reports/project-import-migration-report.md`.
+See `docs/guides/import-existing-projects.md` and `docs/reports/existing-project-import-and-migration.md`.
 
-#### Registry Package Build Engine (M11)
+#### Registry Package Build Engine
 
 - **Out-of-Source Isolated Builds**:
-  - Strict physical separation: the acquired source directory (`<source_dir>`) is never modified or polluted in-place (no `CMakeCache.txt` or `CMakeFiles/` in source tree).
+  - Strict physical separation: the acquired source directory (`<source_dir>`) is never modified or polluted in-place (no `CMakeCache.txt`, `CMakeFiles/`, or Meson private directories in the source tree).
   - Out-of-source build hierarchy: `.crux/builds/<package_name>/<package_version>/<fingerprint_hex>/`
-    - `build/`: CMake build tree destination directory (`-B`)
-    - `logs/configure.log`: Full stdout and stderr capture from CMake configuration
-    - `logs/build.log`: Full stdout and stderr capture from CMake compilation
+    - `build/`: out-of-source build tree destination for the selected build system
+    - `logs/configure.log`: Full stdout and stderr capture from CMake configure or Meson setup
+    - `logs/build.log`: Full stdout and stderr capture from CMake or Meson compilation
     - `metadata.toml`: Canonical serialization of `BuildMetadata`
+  - The fingerprint, directory layout, cache validation, artifact collection and metadata write are shared by both adapters in `pipeline.rs`. Only tool invocation and build-tree inspection live in `systems/`.
 - **Deterministic Build Fingerprint (`BuildFingerprint`)**:
   - Computes a cryptographic SHA-256 digest (`sha256:<64_hex_chars>`) across:
     1. Package identity (`<name>@<version>`)
     2. Source checksum (`sha256:<digest>`)
     3. Build profile (`debug` or `release`)
-    4. Detected CMake version
-    5. Detected CMake generator (`Unix Makefiles`, `Ninja`)
-    6. Detected C/C++ compiler identities and versions
-    7. Shared library flag (`BUILD_SHARED_LIBS`)
-    8. Sorted user/package CMake arguments
-    9. Sorted environment variable overrides
-    10. Only when present: a compiler other than the default `gcc`/`g++` (path and fixed arguments), and ambient `CFLAGS`, `CXXFLAGS`, `LDFLAGS`
-    11. Only when set: inherited `CMAKE_PREFIX_PATH` and `PKG_CONFIG_PATH`, byte for byte (order matters, and empty differs from unset)
-    12. Only when present: the name, version and selected installation fingerprint of every direct and transitive Crux dependency, ordered by name
+    4. Tool version and backend: CMake version/generator for CMake; Meson/Ninja versions for Meson
+    5. Detected C/C++ compiler identities and versions
+    6. Shared library flag
+    7. Package options: sorted CMake arguments, or Meson arguments in declared order because later options can override earlier ones
+    8. Sorted environment variable overrides
+    9. Only when present: a compiler other than the default `gcc`/`g++` (path and fixed arguments), and ambient `CFLAGS`, `CXXFLAGS`, `LDFLAGS`
+    10. Only when set: inherited `CMAKE_PREFIX_PATH` and `PKG_CONFIG_PATH`, byte for byte (order matters, and empty differs from unset)
+    11. Only when present: the name, version and selected installation fingerprint of every direct and transitive Crux dependency, ordered by name
+  - CMake keeps the original byte stream and golden digest. Meson uses a labelled `crux-pkg-meson-v1` preimage, so the two formats cannot collide.
   - Purely functional and reproducible: contains no timestamps, random nonces, or environment-dependent absolute paths.
 - **Build System Selection** (`systems/`):
-  - A definition without a `[build]` section, or with `system = "cmake"`, is a CMake package. Any other value is rejected before dependency validation or source acquisition; there is no fallback.
-  - The commands pass the selected `BuildSystemKind` to the build and install engines. CMake is the only implemented system. Application builds (`app.rs`, `generator.rs`) do not use this boundary.
+  - CMake and Meson are supported dependency build systems. A definition without a `[build]` section, or with `system = "cmake"`, is a CMake package; `system = "meson"` is a Meson package. Any other value is rejected before dependency validation or source acquisition; there is no fallback.
+  - Meson packages need Meson 1.10+ and Ninja 1.13+, reject `cmake_args`, and accept optional `meson_args` as argv options in declared order. Options owned by Crux (toolchain, prefix and install layout, library type, wrap mode, pkg-config relocatability) are rejected in `meson_args` with an actionable diagnostic.
+  - Ninja is the backend/executor Meson uses; it is not a separate Crux build-system adapter.
+  - Build metadata records tool versions in build-system-neutral `build_system`, `build_tool_version` and `backend` fields; the older `cmake_version` and `generator` fields remain for compatibility and fingerprint identity.
+  - Application builds (`app.rs`, `generator.rs`) remain CMake-specific and do not use the package build-system dispatch.
 - **Crux Dependencies of a Package** (`package_dependencies.rs`):
   - The commands give each package build the current installations of its locked dependencies, direct and transitive. `crux install <package>` and `crux build <package>` take the closure from package definitions, preferring locked versions, and share one per-package installation step (`PackageInstaller`); `crux build <package>` installs the dependencies that way and only builds the package, verifying locked sources against `crux.lock`. A dependency without a usable installation stops the build before CMake runs.
   - Search paths come from each installation prefix and its `installed.toml` inventory:
@@ -367,7 +372,8 @@ See `docs/guides/import-existing-projects.md` and `docs/reports/project-import-m
     - `-DCMAKE_MODULE_PATH` (CMake has no environment variable for it): directories holding `Find*.cmake`, or `.cmake` files in a `Modules/` directory. A value in the package's CMake arguments is kept first.
   - Crux entries precede values the build would already have seen. A package without dependencies gets none of these.
   - The inherited values make a build less hermetic. They are fingerprinted, but the files they point to are not.
-  - Installed `.cmake` and `.pc` files are not parsed or rewritten. A `.pc` file resolves to the Crux prefix only if it is relocatable.
+  - Package builds do not parse installed `.cmake` or `.pc` files; a `.pc` file reaches them only through the search paths above and resolves to the Crux prefix only if it is relocatable.
+  - **pkg-config metadata for applications** (`pkg_config.rs`): when building an application, Crux discovers `.pc` files from each requested dependency's inventory and exposes those directories through `PKG_CONFIG_PATH`. It then asks pkg-config for that package's exact include roots, compile options, library directories, libraries and linker options, falling back to a pure-Rust `.pc` parser when pkg-config is unavailable. `--define-prefix` relocates a configure-time prefix such as the one libdrm bakes into `libdrm.pc`; the fallback rebinds it too. Only metadata belonging to a requested dependency reaches the application target; ambient `PKG_CONFIG_PATH` entries are preserved after Crux entries. This covers header subdirectories like `include/drm/` without hardcoding a package. Transitive `Requires` and `Requires.private` flags come from pkg-config itself. When pkg-config is absent, the fallback reads the selected file's `Cflags` and `Libs` and emits a structured warning for any transitive requirement whose `.pc` file cannot be found, naming the field and module instead of silently dropping it.
   - `BuildEngine::build` and `InstallEngine::install` handle packages without Crux dependencies; the dependency-aware methods are crate-private.
 - **Toolchain & Compiler Detection**:
   - Safely queries system toolchain without fragile regex parsing:
