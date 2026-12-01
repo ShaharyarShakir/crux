@@ -487,9 +487,10 @@ mod tests {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(0usize));
         let counter = std::sync::Arc::clone(&seen);
         let mut command = Command::new("sh");
-        // 2 MB of stdout, then a compiler-style diagnostic on stderr.
+        // 2 MB of stdout, then a compiler-style diagnostic on stderr. The filler
+        // byte appears nowhere else in the log.
         command.arg("-c").arg(
-            "head -c 2000000 /dev/zero | tr '\\0' x; \
+            "head -c 2000000 /dev/zero | tr '\\0' '~'; \
              printf 'src/a.c:3:5: error: expected ;\\n    int x\\n        ^\\n' >&2; exit 2",
         );
         let output = run_logged(
@@ -520,8 +521,11 @@ mod tests {
         );
         let text = std::fs::read_to_string(&log).unwrap();
         assert!(text.starts_with("$ sh -c ...\n\n"));
-        assert!(
-            text.contains(&"x".repeat(2_000_000)),
+        // Both pipes are drained concurrently, so the diagnostic may land in the
+        // middle of the stdout run. Count the bytes instead of requiring one run.
+        assert_eq!(
+            text.matches('~').count(),
+            2_000_000,
             "full stdout preserved in the log"
         );
         assert!(text.contains("src/a.c:3:5: error: expected ;\n    int x\n        ^\n"));

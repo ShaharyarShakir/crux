@@ -1,6 +1,8 @@
 //! Implementation of the `crux toolchain` command.
 
-use crate::build::toolchain::{PlatformInfo, detect_compiler, probe_standard_support};
+use crate::build::toolchain::{
+    PlatformInfo, detect_selected_compiler, probe_standard_support_with_args,
+};
 use crate::cli::CliError;
 use crate::cli::args::ToolchainArgs;
 use crate::project::manifest::ProjectLanguage;
@@ -38,15 +40,19 @@ pub fn run_toolchain<W1: Write, W2: Write>(
         match lang {
             ProjectLanguage::C => {
                 writeln!(stdout, "C Toolchain:")?;
-                match detect_compiler(ProjectLanguage::C) {
-                    Ok(info) => {
+                match detect_selected_compiler(ProjectLanguage::C) {
+                    Ok((info, compiler_args)) => {
                         writeln!(stdout, "  Compiler: {}", info.family)?;
                         writeln!(stdout, "  Version: {}", info.version)?;
                         writeln!(stdout, "  Target: {}", info.target_triple)?;
                         writeln!(stdout, "  Executable: {}", info.path.display())?;
 
-                        let c17_supported = probe_standard_support(&info, "c17").unwrap_or(false);
-                        let c23_supported = probe_standard_support(&info, "c23").unwrap_or(false);
+                        let c17_supported =
+                            probe_standard_support_with_args(&info, &compiler_args, "c17")
+                                .unwrap_or(false);
+                        let c23_supported =
+                            probe_standard_support_with_args(&info, &compiler_args, "c23")
+                                .unwrap_or(false);
 
                         let c17_status = if c17_supported {
                             "supported"
@@ -74,17 +80,19 @@ pub fn run_toolchain<W1: Write, W2: Write>(
             }
             ProjectLanguage::Cpp => {
                 writeln!(stdout, "C++ Toolchain:")?;
-                match detect_compiler(ProjectLanguage::Cpp) {
-                    Ok(info) => {
+                match detect_selected_compiler(ProjectLanguage::Cpp) {
+                    Ok((info, compiler_args)) => {
                         writeln!(stdout, "  Compiler: {}", info.family)?;
                         writeln!(stdout, "  Version: {}", info.version)?;
                         writeln!(stdout, "  Target: {}", info.target_triple)?;
                         writeln!(stdout, "  Executable: {}", info.path.display())?;
 
                         let cpp20_supported =
-                            probe_standard_support(&info, "c++20").unwrap_or(false);
+                            probe_standard_support_with_args(&info, &compiler_args, "c++20")
+                                .unwrap_or(false);
                         let cpp23_supported =
-                            probe_standard_support(&info, "c++23").unwrap_or(false);
+                            probe_standard_support_with_args(&info, &compiler_args, "c++23")
+                                .unwrap_or(false);
 
                         let cpp20_status = if cpp20_supported {
                             "supported"
