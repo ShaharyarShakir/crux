@@ -155,7 +155,7 @@ Options:
 
 /// Help and usage message for the `build` command.
 pub const BUILD_HELP_MESSAGE: &str = "\
-crux-build — Build the local Crux application or a package with CMake
+crux-build — Build the local Crux application, or a CMake or Meson package
 
 Usage:
     crux build [package] [options]
@@ -307,6 +307,10 @@ Options:
 
 Arguments:
     <args>...        Arguments forwarded to the application (after `--`)
+
+Project commands:
+    A project's crux.toml may run programs: [build] post_build after the build,
+    and [run] command instead of the application. They are not sandboxed.
 
 Ad-hoc mode:
     `--bin hello.c` is shorthand for `--sources hello.c`. Source extensions are

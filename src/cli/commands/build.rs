@@ -6,6 +6,7 @@ use crate::cli::CliError;
 use crate::cli::args::LockArgs;
 use crate::cli::commands::install::{PackageInstaller, run_install_selected, write_prerequisite};
 use crate::cli::commands::lock::run_lock;
+use crate::cli::commands::project_commands::{load_commands, run_post_build};
 use crate::cli::commands::{
     DefinitionClosure, build_configuration_for, dependency_failure, missing_definition_error,
     require_supported_build_system, warn_if_not_recorded, warn_legacy_locked_checksum,
@@ -100,6 +101,8 @@ fn run_app_build<W: Write, E: Write>(
     // Resolve, lock, and install declared dependencies before configuring CMake.
     ensure_app_dependencies(project_dir, profile, stdout, stderr)?;
 
+    let commands = load_commands(project_dir, stderr)?;
+
     let engine = AppBuildEngine::new();
     let request = AppBuildRequest::new(project_dir)
         .with_profile(profile)
@@ -144,6 +147,9 @@ fn run_app_build<W: Write, E: Write>(
         writeln!(stdout, "  CMake Exe:    {}", model.cmake.path.display())?;
     }
     write_build_settings(stdout, &model.config.build, model.language, verbose)?;
+    if let Some(script) = &commands.linker_script {
+        writeln!(stdout, "Linker script: {script}")?;
+    }
     writeln!(stdout, "\nSource files:  {}", model.source_count())?;
     if verbose {
         for source in &model.sources.files {
@@ -176,6 +182,7 @@ fn run_app_build<W: Write, E: Write>(
                 echo_log(stdout, "CMake build output", &result.build_log_path)?;
             }
             crate::cli::report::finished(stderr, model.profile, started)?;
+            run_post_build(&commands, &model, &result.executable_path, stdout, stderr)?;
             writeln!(stdout, "\nBuild successful!\n")?;
             writeln!(stdout, "Executable:")?;
             let relative = result
