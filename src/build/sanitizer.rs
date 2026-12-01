@@ -65,6 +65,14 @@ pub fn check_sanitizer_support(
     compiler: &CompilerInfo,
     settings: &BuildSettings,
 ) -> Result<(), BuildError> {
+    check_sanitizer_support_with_args(compiler, &[], settings)
+}
+
+pub(crate) fn check_sanitizer_support_with_args(
+    compiler: &CompilerInfo,
+    args: &[String],
+    settings: &BuildSettings,
+) -> Result<(), BuildError> {
     let flags = sanitizer_flags(settings);
     if flags.is_empty() {
         return Ok(());
@@ -123,6 +131,7 @@ pub fn check_sanitizer_support(
 
     let mut command = Command::new(&compiler.path);
     command
+        .args(args)
         .args(&flags)
         .arg(&source_path)
         .arg("-o")
