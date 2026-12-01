@@ -157,23 +157,28 @@ impl PackageSourceDefinition {
     }
 }
 
-/// Meson setup options owned by Crux. Package authors cannot override them;
-/// the list is shared with the Meson adapter so validation cannot drift.
-pub(crate) const CRUX_MANAGED_MESON_OPTIONS: &[&str] = &[
-    "--backend",
-    "--buildtype",
-    "--prefix",
-    "--libdir",
-    "--bindir",
-    "--datadir",
-    "--includedir",
-    "--mandir",
-    "--sysconfdir",
-    "--localstatedir",
-    "--sharedstatedir",
-    "--default-library",
-    "--wrap-mode",
-    "-Dpkgconfig.relocatable",
+/// Meson options owned by Crux. Package authors cannot override them: they
+/// decide the build profile, the install layout, the library type, wrap
+/// downloads, relocatability and where dependencies are found.
+const CRUX_MANAGED_MESON_OPTIONS: &[&str] = &[
+    "backend",
+    "buildtype",
+    "debug",
+    "optimization",
+    "prefix",
+    "libdir",
+    "bindir",
+    "datadir",
+    "includedir",
+    "mandir",
+    "sysconfdir",
+    "localstatedir",
+    "sharedstatedir",
+    "default_library",
+    "wrap_mode",
+    "pkgconfig.relocatable",
+    "pkg_config_path",
+    "cmake_prefix_path",
 ];
 
 fn invalid_cli_argument(arg: &str) -> bool {
@@ -183,16 +188,38 @@ fn invalid_cli_argument(arg: &str) -> bool {
 }
 
 /// Validates one argv-only Meson option, returning a diagnosis on failure.
+///
+/// Only the `-Dname=value` form is accepted. Meson also takes long options and
+/// any unambiguous abbreviation of them (`--default-lib`), so a list of
+/// forbidden spellings cannot be complete.
 pub(crate) fn validate_meson_arg(arg: &str) -> Result<(), String> {
+    let invalid = || {
+        format!(
+            "invalid Meson argument '{arg}': expected one option of the form '-Dname=value' \
+             (for example '-Dauto_features=disabled' instead of '--auto-features=disabled')"
+        )
+    };
     if invalid_cli_argument(arg) {
-        return Err(format!(
-            "invalid Meson argument '{arg}': expected one option beginning with '-'"
-        ));
+        return Err(invalid());
     }
-    let option = arg.split('=').next().unwrap_or(arg);
-    if CRUX_MANAGED_MESON_OPTIONS.contains(&option) {
+    let (name, _) = arg
+        .strip_prefix("-D")
+        .and_then(|option| option.split_once('='))
+        .ok_or_else(invalid)?;
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-+.:".contains(c))
+    {
+        return Err(invalid());
+    }
+    // `subproject:name` and `build.name` set the same option in another scope.
+    let unscoped = name.rsplit(':').next().unwrap_or(name);
+    let unscoped = unscoped.strip_prefix("build.").unwrap_or(unscoped);
+    if CRUX_MANAGED_MESON_OPTIONS.contains(&unscoped) {
         return Err(format!(
-            "Meson option '{option}' is managed by Crux and cannot be set in 'meson_args'"
+            "Meson option '{name}' is managed by Crux and cannot be set in 'meson_args' \
+             (rejected argument '{arg}')"
         ));
     }
     Ok(())
@@ -454,10 +481,10 @@ meson_args = [{args}]
 
     #[test]
     fn rejects_managed_meson_args_in_definitions() {
-        let text = meson_definition(2, "\"--prefix=/opt/demo\"");
+        let text = meson_definition(2, "\"-Dprefix=/opt/demo\"");
         let err = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
             .expect_err("Crux-managed Meson options must be rejected");
-        assert!(err.to_string().contains("--prefix"));
+        assert!(err.to_string().contains("'prefix' is managed by Crux"));
     }
 
     #[test]
@@ -466,5 +493,51 @@ meson_args = [{args}]
         let err = parse_package_definition(text.as_str(), Path::new("package.toml"), None)
             .expect_err("schema version 1 must not silently accept meson_args");
         assert!(err.to_string().contains("schema version 2"));
+    }
+
+    #[test]
+    fn meson_args_cannot_reach_managed_options_by_another_spelling() {
+        for arg in [
+            // Abbreviated and long spellings Meson also accepts.
+            "--default-lib=shared",
+            "--wrap-m=default",
+            "--prefix",
+            "--cross-file=cross.ini",
+            "--native-file=native.ini",
+            "--pkg-config-path=/usr/lib/pkgconfig",
+            "--auto-features=disabled",
+            "--reconfigure",
+            "-Dincludedir=elsewhere",
+            "-Dlibdir=lib64",
+            "-Dprefix=/opt",
+            "-Ddefault_library=shared",
+            "-Dsub:default_library=shared",
+            "-Dwrap_mode=default",
+            "-Dbackend=none",
+            "-Dbuildtype=plain",
+            "-Ddebug=false",
+            "-Doptimization=0",
+            "-Dpkgconfig.relocatable=false",
+            "-Dpkg_config_path=/usr/lib/pkgconfig",
+            "-Dbuild.pkg_config_path=/usr/lib/pkgconfig",
+            "-Dcmake_prefix_path=/usr",
+            // Not a `-Dname=value` option.
+            "-D",
+            "-Dflag",
+            "-D=value",
+            "-D prefix=/opt",
+            "-Dprefix =/opt",
+        ] {
+            assert!(validate_meson_arg(arg).is_err(), "accepted {arg:?}");
+        }
+        for arg in [
+            "-Dtests=false",
+            "-Dauto_features=disabled",
+            "-Dsub:docs=false",
+            "-Dc_args=-DNAME=value with space",
+            "-Dempty=",
+        ] {
+            assert_eq!(validate_meson_arg(arg), Ok(()), "{arg:?}");
+        }
     }
 }
