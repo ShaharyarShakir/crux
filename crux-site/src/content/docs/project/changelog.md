@@ -3,7 +3,7 @@ title: Changelog
 description: Release notes and version history for Crux.
 ---
 
-## [0.2.3] - Unreleased
+## [0.2.3] - 2026-12-01
 
 - **New settings**: `[build] linker_script`, `[build] post_build` and `[run] command`. The last two execute programs chosen by the project, without a sandbox.
 - **Application builds**: `CFLAGS`, `CXXFLAGS` and `LDFLAGS` no longer persist from earlier builds; compiler commands such as `CC="ccache gcc"` work.
