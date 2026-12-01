@@ -11,7 +11,7 @@
     {
       packages.${system}.default = pkgs.rustPlatform.buildRustPackage {
         pname = "crux";
-        version = "0.2.2";
+        version = "0.2.3";
         src = ./.;
         cargoLock.lockFile = ./Cargo.lock;
 

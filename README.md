@@ -2,7 +2,7 @@
 
 **Crux** is a source-first, deterministic C/C++ package manager designed to bring modern dependency management, reproducible builds, and first-class semantic versioning to the C and C++ ecosystems.
 
-> **Status**: `v0.2.2` (Released — build configuration, sanitizers, and rich terminal output). Crux is actively tested on Linux (x86_64).
+> **Status**: `v0.2.3` (build stabilization, linker scripts, and post-build and run commands). Crux is actively tested on Linux (x86_64).
 
 ---
 
@@ -19,6 +19,7 @@
 - [CLI Reference](docs/reference/cli-reference.md) — Full reference for all commands, flags, environment variables, and exit codes.
 - [Security Model & Threat Assessment](docs/reference/security-model.md) — Trust boundaries, process privileges, and archive protections.
 - [Architecture Specification](docs/reference/architecture.md) — Modular design, subsystem boundaries, and data flow.
+- [v0.2.3 Release Notes](docs/releases/v0.2.3-release-notes.md) — Build fixes, linker scripts, project commands, and upgrade notes.
 - [v0.2.2 Release Notes](docs/releases/v0.2.2-release-notes.md) — Build configuration, compiler sanitizers, build fingerprints, and terminal UI.
 - [v0.2.1 Release Notes](docs/releases/v0.2.1-release-notes.md) — Forward security/documentation hotfix after v0.2.0.
 - [Release Readiness Audit](docs/reports/v0.1.0-release-readiness-audit.md) — Quality baseline, audit findings, and release criteria.
@@ -50,7 +51,7 @@
 
 ### Prerequisites
 
-Crux requires Rust 1.85+ (Edition 2024). A reproducible [Nix flake](flake.nix) is provided with all necessary build tools (`rustc`, `cargo`, `rustfmt`, `clippy`, `gcc`, `cmake`, `pkg-config`).
+Crux requires Rust 1.85+ (Edition 2024). A reproducible [Nix flake](flake.nix) is provided with all necessary build tools (`rustc`, `cargo`, `rustfmt`, `clippy`, `gcc`, `cmake`, `meson`, `ninja`, `pkg-config`).
 
 ### Using Nix Flake (Recommended)
 
@@ -643,6 +644,8 @@ undefined = true    # -fsanitize=undefined (GCC, Clang)
 
 Flags are passed as individual arguments (never through a shell). A requested sanitizer that the compiler cannot build with stops the build with a diagnostic instead of being silently ignored. Changing any flag or sanitizer invalidates the cached application build tree.
 
+`[build]` also takes `linker_script` and `post_build`, and `[run] command` replaces what `crux run` executes. The last two run arbitrary programs chosen by the project; see the guide before building projects you did not write.
+
 ### Supported Requirement Expressions
 
 | Requirement | Meaning | Example Match |
@@ -804,7 +807,7 @@ nix develop --command cargo check
 
 Crux prioritizes transparent execution and defense-in-depth:
 - **Subprocess Safety**: Crux invokes CMake and external tools using discrete argument vectors via `std::process::Command`. It never invokes shell interpreters (`sh -c` or `cmd.exe /C`), preventing shell injection.
-- **Process Privileges**: Crux currently runs external build scripts and CMake with ambient user privileges. No OS-level containerization or namespace sandbox is active in v0.2.1. Untrusted direct sources are still not sandboxed. See [docs/reference/security-model.md](docs/reference/security-model.md) for complete details.
+- **Process Privileges**: Crux currently runs external build scripts and CMake with ambient user privileges. No OS-level containerization or namespace sandbox is active, and `post_build` and `[run]` commands run unsandboxed. Untrusted direct sources are still not sandboxed. See [docs/reference/security-model.md](docs/reference/security-model.md) for complete details.
 - **Archive Extraction Defenses**: Zip Slip path traversal defenses, symlink escape detection, and decompression bomb ceilings are strictly enforced.
 
 ---
