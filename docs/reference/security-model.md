@@ -1,7 +1,7 @@
 # Crux Security Model & Threat Assessment
 
 **Document Status**: Current  
-**Version**: 0.2.2  
+**Version**: 0.2.3  
 **Last Updated**: 2026-11-24  
 
 ---
@@ -17,7 +17,7 @@ Security in Crux is designed around **defense-in-depth**, **least-surprise execu
 ## 2. Process Privileges & Sandbox Reality
 
 > [!CAUTION]
-> **No OS-Level Sandbox in v0.2.2**: Crux does **not** execute CMake, compilers, or build scripts inside an isolated container, namespace, or seccomp jail. External processes run with the full ambient privileges of the user executing `crux`. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages: their build trees can still execute external build tools with ambient privileges. Validate and trust any direct source before building it, or run Crux inside your own isolated environment.
+> **No OS-Level Sandbox in v0.2.3**: Crux does **not** execute CMake, compilers, or build scripts inside an isolated container, namespace, or seccomp jail. External processes run with the full ambient privileges of the user executing `crux`. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages: their build trees can still execute external build tools with ambient privileges. Validate and trust any direct source before building it, or run Crux inside your own isolated environment.
 
 ### Current Execution Model
 When `crux build` or `crux install` is invoked:
@@ -232,7 +232,19 @@ The `[build]` table in `crux.toml` is user-authored configuration for the applic
 
 ---
 
-## 9. Reporting Security Issues
+## 9. Project Commands (`post_build`, `[run]`)
+
+`[build] post_build` and `[run] command` are **arbitrary code execution** by design. `crux build` runs `post_build`; `crux run` runs both. They have your user's privileges and environment, and no sandbox.
+
+- **No new trust boundary.** Building an untrusted project already executes code it controls: compiler flags can load plugins, and its dependencies' CMake and Meson scripts run arbitrary commands. These settings make that more direct. There is therefore no confirmation prompt or trust store. Treat `crux build` like running `make` on that project.
+- **Root project only.** Dependencies are built from `package.toml`; a dependency's `crux.toml` commands are never run.
+- **Visible.** Each command is printed to stderr before it starts, including with `--quiet`.
+- **No implicit shell.** Arguments are passed as an array; placeholder values are substituted into a single argument and are not re-interpreted.
+- `crux check`, `lock`, `resolve`, `add`, `remove`, `fetch`, `install` and `integrate` do not run them.
+
+---
+
+## 10. Reporting Security Issues
 
 If you discover a security vulnerability in Crux, please report it responsibly:
 - **Email**: [security@crux-pkg.invalid] *(or create a confidential GitHub Security Advisory)*

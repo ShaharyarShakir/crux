@@ -1,6 +1,6 @@
 # Crux Command-Line Interface Reference
 
-**Version**: 0.2.2  
+**Version**: 0.2.3  
 **Binary Name**: `crux`  
 
 ---
@@ -18,7 +18,7 @@ Usage:
 | Option | Short | Description |
 |---|---|---|
 | `--help` | `-h` | Display top-level help or subcommand help when combined with `<command>` |
-| `--version` | `-V` | Print Crux version information (`crux 0.2.2`) |
+| `--version` | `-V` | Print Crux version information (`crux 0.2.3`) |
 | `--color <WHEN>` | | `auto` (default), `always`, or `never`. `auto` colors only when stderr is a terminal and `TERM` is not `dumb`. Precedence: `--color always/never` > `CLICOLOR_FORCE` > `NO_COLOR` > terminal detection. |
 | `--quiet` | `-q` | Suppress routine status and progress; errors and warnings are always shown. |
 | `--verbose` | `-v` | More package, source, cache, and build detail; complete tool output on failure. |
@@ -347,6 +347,9 @@ Package builds inherit `CMAKE_PREFIX_PATH` and `PKG_CONFIG_PATH`. Their values a
 - Defaults to Debug; `--release` selects Release. Debug and Release artifacts and dependency fingerprints are isolated.
 - `--verbose` prints detected compiler/CMake paths, discovered sources, linked dependencies, and captured CMake output.
 - `--force` discards the selected profile build tree and performs a clean rebuild.
+- `CC`/`CXX` may be commands such as `ccache gcc`. `CFLAGS`, `CXXFLAGS` and `LDFLAGS` apply to the build and are fingerprinted; a changed or removed value rebuilds.
+- `[build] linker_script` is passed to the linker and tracked as a link dependency.
+- After a successful build, `[build] post_build` commands run (arbitrary code execution, no shell); a failure fails the build.
 
 **Package build behavior**:
 - Rejects registry entries whose `[build].system` is neither `cmake` nor `meson` with an explicit `catalog-only` diagnostic before downloading or configuring the source.
@@ -380,6 +383,8 @@ Arguments:
 ```
 
 **Behavior**:
+- For a project, builds as `crux build` does, including `post_build` commands, and then runs the application, forwarding the arguments after `--`.
+- With `[run] command` in `crux.toml`, executes that argument array instead of the application (no shell), appends the arguments after `--` and propagates the exit code. See [Build Configuration](../guides/build-configuration.md#9-post-build-and-run-commands).
 - Reuses the application build engine (`crux build` for `[project]` manifests). `crux run` does not implement a separate build system.
 - Ad-hoc mode is selected by `--bin` or `--sources` and needs no `crux.toml` or registry. `.c` selects C; `.cpp`, `.cc`, and `.cxx` select C++. Header files (`.h`, `.hpp`, `.hxx`, `.hh`, `.inl`, `.ipp`) may be listed in `--sources` so they are copied into the scratch source tree. `--sources` accepts repeated flags, comma-separated values, and space-separated values; a space-separated list ends at the next Crux option or `--`.
 - Ad-hoc include directories accept `-I <dir>`, `-I<dir>`, `--include-dir <dir>`, and `--include-dir=<dir>` and may be repeated. Relative paths resolve from the current working directory.
@@ -416,7 +421,7 @@ Options:
 ```
 
 **Behavior**:
-- Rejects catalog-only packages before acquisition when their declared build system is not CMake.
+- Rejects catalog-only packages (a build system other than `cmake` or `meson`) before acquisition.
 - Runs `cmake --install` into a private staging directory.
 - Inspects and inventories all installed files into `installed.toml`.
 - Atomically renames staging directory to destination on successful verification.
@@ -468,8 +473,8 @@ crux integrate cmake --output .crux/cmake/custom-dependencies.cmake
 | `CRUX_REGISTRY_PATH` | Direct override path to an active Git package registry | Unset |
 | `CRUX_OFFICIAL_REGISTRY_URL` | Git URL or local checkout used to bootstrap the official registry (useful for mirrors/offline setups) | `https://github.com/ShaharyarShakir/crux.git` |
 | `CRUX_OFFLINE` | When set to `1`, `true`, `yes`, or `on`, prevents network bootstrap. Crux uses an existing configured/cached registry or fails with an actionable diagnostic. | Unset |
-| `CC` | Explicit C compiler executable for checks and application builds | Detected (`gcc`, then `clang`) |
-| `CXX` | Explicit C++ compiler executable for checks and application builds | Detected (`g++`, then `clang++`) |
+| `CC` | Explicit C compiler executable for checks and application builds | Detected (`gcc`, `cc`, `clang`) |
+| `CXX` | Explicit C++ compiler executable for checks and application builds | Detected (`g++`, `c++`, `clang++`) |
 | `NO_COLOR`, `CLICOLOR_FORCE` | Color policy (see `--color`) | Unset |
 | `TERM`, `COLORTERM`, `LC_ALL`, `LC_CTYPE`, `LANG` | Terminal capability detection for color depth and Unicode glyphs | Inherited |
 
@@ -502,7 +507,16 @@ linker_flags = []
 address = true
 undefined = true
 ```
-See [Build Configuration](../guides/build-configuration.md) for scope, validation rules, sanitizer requirements and fingerprinting.
+`[build]` also accepts `linker_script` and `post_build`, and a `[run]` table accepts `command`:
+```toml
+[build]
+linker_script = "linker.ld"
+post_build = [["sh", "scripts/make-iso.sh"]]
+
+[run]
+command = ["qemu-system-x86_64", "-cdrom", "{out_dir}/os.iso", "-serial", "stdio"]
+```
+`post_build` and `[run]` execute arbitrary programs. See [Build Configuration](../guides/build-configuration.md) for scope, validation rules, placeholders, sanitizer requirements and fingerprinting.
 
 Legacy `[package]` manifests remain supported for package projects. A `[project]` manifest declares a local application that `crux build` compiles from `src/`.
 
