@@ -115,7 +115,8 @@ error: requested sanitizer is not supported
 
 Crux records a fingerprint in `.crux/build/<profile>/crux-build.fingerprint`. It covers:
 
-- compiler family, exact version, target triple and path;
+- compiler family, exact version, target triple, path and command arguments;
+- `CFLAGS`, `CXXFLAGS`, `LDFLAGS` and the configured `linker_script` path;
 - language, standard and profile;
 - CMake version and generator;
 - `c_flags`, `cxx_flags` and `linker_flags` (**order-sensitive**: later flags override earlier ones);
@@ -131,3 +132,62 @@ The `crux.lock` format is unchanged. Dependency installation fingerprints are un
 ## 6. Seeing what is applied
 
 `crux build` prints a `Build settings (application only)` block when anything is configured. With `-v` it lists the actual flags; without it, only counts. With `-vv` the exact CMake and compiler commands are streamed live.
+
+---
+
+## 7. Compiler selection and environment
+
+Applications select compilers the way packages do: `CC` (C projects) or `CXX` (C++ projects), otherwise `gcc`/`g++`, then `cc`/`c++`, then `clang`/`clang++`. The variable may be a command with arguments, such as `CC="ccache gcc"`.
+
+`CFLAGS`, `CXXFLAGS` and `LDFLAGS` from your environment apply to the build and are part of its fingerprint, together with the compiler command. Each build passes exactly the current values to CMake and removes unset ones, so nothing is left over from an earlier shell. An empty value and an unset variable are recorded differently. CMake splits these variables on spaces; use the `[build]` arrays for arguments that contain spaces.
+
+`[build]` flags are not passed to dependencies. Your environment variables still apply to dependency builds, as before.
+
+---
+
+## 8. Linker scripts
+
+```toml
+[build]
+linker_script = "linker.ld"
+linker_flags = ["-nostdlib", "-static", "-no-pie"]
+```
+
+- A relative path is resolved against the project root. The file must exist and be a regular file.
+- Crux passes `-T<path>` to the compiler driver and registers the script as a link dependency, so editing it relinks. Changing the setting to another path rebuilds.
+- Supported with GCC and Clang using a GNU-style linker (tested on Linux). Apple Clang, whose linker does not accept `-T`, and MSVC are rejected.
+- `-T` normally **replaces** the default script. To add to it, end your script's `SECTIONS` command with `INSERT AFTER`.
+- Crux compiles C and C++ sources only. Assembly files (`.s`, `.S`) are not supported yet.
+
+---
+
+## 9. Post-build and run commands
+
+```toml
+[build]
+post_build = [
+  ["sh", "scripts/make-iso.sh"]
+]
+
+[run]
+command = ["qemu-system-x86_64", "-cdrom", "{out_dir}/os.iso", "-serial", "stdio"]
+```
+
+> **These commands are arbitrary code execution.** They run with your privileges and no sandbox. Read `crux.toml` before running `crux build` or `crux run` on a project you did not write. Building such a project already executes code it controls (compiler flags, dependency build scripts), so Crux does not prompt.
+
+Both are argument arrays: the first entry is the program, and every entry stays exactly one argument. No shell is involved, so `$VAR`, `|`, `;` and globs are not interpreted; call `sh -c` yourself when you need them. Each command is printed to stderr before it runs, even with `--quiet`, and starts in the project root. A program given as a relative path (`scripts/make-iso.sh`) is resolved against the project root; a bare name is looked up on `PATH`.
+
+| Placeholder | Environment variable | Value |
+|---|---|---|
+| `{artifact}` | `CRUX_ARTIFACT` | Absolute path of the built executable |
+| `{out_dir}` | `CRUX_OUT_DIR` | Absolute path of `.crux/build/<profile>/` |
+| `{profile}` | `CRUX_PROFILE` | `debug` or `release` |
+| | `CRUX_PROJECT_DIR` | Absolute path of the project root |
+
+Other text in braces is passed unchanged.
+
+**`post_build`** runs in order after every successful application build, by both `crux build` and `crux run`, even when nothing needed recompiling. The first failure stops the rest and fails the build. Files in `{out_dir}` are removed whenever the build tree is discarded, so generate them here rather than once.
+
+**`[run] command`** replaces the execution of the application in `crux run`. Arguments after `crux run --` are appended unchanged, without placeholder expansion. The command's exit code becomes the exit code of `crux run`. Shared dependency library directories are on the library path, as for a normal run. Without `[run]`, `crux run` behaves as before. Ad-hoc runs (`--bin`, `--sources`) ignore it.
+
+Only the root project's settings are used. Dependencies are built from `package.toml`, and their `crux.toml` commands never run.

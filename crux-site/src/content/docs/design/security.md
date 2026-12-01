@@ -3,14 +3,14 @@ title: Security Model & Threat Assessment
 description: Trust boundaries, process privileges, direct-source validation, and archive extraction security in Crux.
 ---
 
-**Version**: 0.2.2  
+**Version**: 0.2.3  
 **Last Updated**: 2026-11-24  
 
 ---
 
 ## Process Privileges & Sandbox Reality
 
-> **Important Disclosure**: In Crux v0.2.2, external build tools (`cmake`, `make`, `ninja`, compilers) execute with the ambient privileges of the user running `crux`. No operating-system containerization or namespace sandbox (seccomp/bubblewrap) is active. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages: their build trees can still execute external build tools with ambient privileges. Build only sources you trust, or run Crux inside your own isolated environment.
+> **Important Disclosure**: In Crux v0.2.3, external build tools (`cmake`, `make`, `ninja`, compilers) execute with the ambient privileges of the user running `crux`. No operating-system containerization or namespace sandbox (seccomp/bubblewrap) is active. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages: their build trees can still execute external build tools with ambient privileges. Build only sources you trust, or run Crux inside your own isolated environment.
 
 ### Mitigations in Place
 - **Zero Shell Interpolation**: All external commands (`git`, `cmake`, compilers) are executed with discrete argument vectors (`std::process::Command::arg`). Crux never invokes shell wrappers (`sh -c` or `cmd.exe /C`).
@@ -104,3 +104,6 @@ If the registry metadata cannot be loaded at all, the check reports `Status: Unv
 - For `version-missing` or `package-missing`, refresh the registry first, in case your local metadata is stale. If the version or package really was withdrawn, choose a replacement and re-lock.
 - For `source-changed`, confirm the new source is intended, then re-lock with `crux lock`.
 
+## Project Commands
+
+`[build] post_build` and `[run] command` in `crux.toml` execute programs chosen by the project, with your privileges and no sandbox. Read the manifest before running `crux build` or `crux run` on a project you did not write. Crux does not prompt: building such a project already executes code it controls. Commands are printed before they run, never go through a shell, and only the root project's commands are run.
