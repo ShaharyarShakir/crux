@@ -369,6 +369,19 @@ pub fn generate_app_cmakelists(config: &AppCMakeConfig<'_>) -> Result<String, Bu
     Ok(out)
 }
 
+/// Links `target` with a GNU-style linker script and relinks it when the
+/// script changes. `-T<path>` is understood by the GCC and Clang drivers; the
+/// joined form keeps the path one argument.
+pub(crate) fn linker_script_section(target: &str, script: &Path) -> String {
+    let script = script.to_string_lossy();
+    format!(
+        "\ntarget_link_options({target} PRIVATE\n    \"-T{}\"\n)\n\
+         set_property(TARGET {target} APPEND PROPERTY LINK_DEPENDS\n    \"{}\"\n)\n",
+        escape_cmake_argument(&script),
+        escape_cmake_path(&script),
+    )
+}
+
 /// Escapes a user-supplied compiler/linker argument for a double-quoted CMake
 /// argument. Beyond [`escape_cmake_path`], this also neutralises `@` (so
 /// `@VAR@` is never expanded) and `[`/`]` (bracket syntax inside lists).
