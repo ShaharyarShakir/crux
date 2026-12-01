@@ -13,7 +13,7 @@ use super::dependency::AppDependencyPlan;
 use super::discovery::DiscoveredSources;
 use super::generator::sanitize_target_name;
 use super::metadata::BuildProfile;
-use super::toolchain::{ToolchainError, detect_project_toolchain};
+use super::toolchain::{ToolchainError, detect_application_toolchain};
 use crate::project::config::ProjectConfig;
 use crate::project::manifest::{
     ProjectLanguage, default_standard_for_language, normalize_standard,
@@ -199,7 +199,7 @@ pub fn prepare_adhoc_build(
 
     let standard = normalize_standard(default_standard_for_language(language).unwrap_or("c++20"));
     let toolchain =
-        detect_project_toolchain(language, Some(&standard)).map_err(map_toolchain_error)?;
+        detect_application_toolchain(language, Some(&standard)).map_err(map_toolchain_error)?;
     let cmake: CMakeInfo = detect_cmake(Path::new("cmake"))?;
 
     let config = ProjectConfig {

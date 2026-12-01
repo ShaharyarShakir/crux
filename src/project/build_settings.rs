@@ -26,6 +26,11 @@ pub(crate) struct RawBuildSettings {
     linker_flags: Option<Vec<String>>,
     #[serde(default)]
     sanitizers: Option<RawSanitizers>,
+    /// See [`super::commands`].
+    #[serde(default)]
+    pub(crate) linker_script: Option<String>,
+    #[serde(default)]
+    pub(crate) post_build: Option<Vec<Vec<String>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]

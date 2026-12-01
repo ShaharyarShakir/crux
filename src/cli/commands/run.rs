@@ -4,6 +4,7 @@ use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, prepare_adhoc_
 use crate::cli::CliError;
 use crate::cli::args::RunArgs;
 use crate::cli::commands::build::ensure_app_dependencies;
+use crate::cli::commands::project_commands::{load_commands, run_custom, run_post_build};
 use crate::project::config::ProjectConfig;
 use crate::project::manifest::{MANIFEST_FILENAME, ProjectLanguage};
 use std::io::Write;
@@ -61,6 +62,8 @@ pub fn run_run<W: Write, E: Write>(
     // Resolve, lock, and install declared dependencies before compiling.
     ensure_app_dependencies(project_dir, profile, stdout, stderr)?;
 
+    let commands = load_commands(project_dir, stderr)?;
+
     let engine = AppBuildEngine::new();
     let request = AppBuildRequest::new(project_dir)
         .with_profile(profile)
@@ -98,6 +101,18 @@ pub fn run_run<W: Write, E: Write>(
         }
     };
     crate::cli::report::finished(stderr, model.profile, started)?;
+    run_post_build(&commands, &model, &result.executable_path, stdout, stderr)?;
+    if let Some(command) = &commands.run {
+        writeln!(stdout, "Build successful.\n")?;
+        return run_custom(
+            command,
+            &args.app_args,
+            &model,
+            &result.executable_path,
+            stdout,
+            stderr,
+        );
+    }
     crate::ui::status(
         stderr,
         "Running",
@@ -291,6 +306,15 @@ fn execute_application(
     command.stdout(Stdio::inherit());
     command.stderr(Stdio::inherit());
 
+    add_runtime_directories(&mut command, runtime_directories)?;
+
+    command.status()
+}
+
+pub(crate) fn add_runtime_directories(
+    command: &mut Command,
+    runtime_directories: &[PathBuf],
+) -> std::io::Result<()> {
     if !runtime_directories.is_empty() {
         // Make shared dependency libraries resolvable even on platforms or
         // toolchains that do not apply the generated BUILD_RPATH.
@@ -309,8 +333,7 @@ fn execute_application(
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         command.env(variable, joined);
     }
-
-    command.status()
+    Ok(())
 }
 
 pub(crate) fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {

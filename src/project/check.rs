@@ -1,7 +1,7 @@
 //! Project manifest verification and sanity checking.
 
 use super::manifest::MANIFEST_FILENAME;
-use crate::build::toolchain::{ProjectToolchain, ToolchainError, detect_project_toolchain};
+use crate::build::toolchain::{ProjectToolchain, ToolchainError, detect_application_toolchain};
 use crate::package::{Dependency, PackageId};
 use crate::project::manifest::{Manifest, ManifestError, ProjectLanguage};
 use std::fmt;
@@ -65,7 +65,7 @@ pub fn check_project(manifest_dir: &Path) -> Result<CheckReport, CheckError> {
 
     let toolchain = match manifest.language {
         Some(lang @ (ProjectLanguage::C | ProjectLanguage::Cpp)) => {
-            let tc = detect_project_toolchain(lang, manifest.standard.as_deref())?;
+            let tc = detect_application_toolchain(lang, manifest.standard.as_deref())?;
             Some(tc)
         }
         Some(ProjectLanguage::Other) | None => None,

@@ -196,6 +196,8 @@ impl PackagePipeline<'_> {
         fs::create_dir_all(&layout.logs_dir).map_err(BuildError::Io)?;
 
         // 6. Configure and compile with the package's build system
+        let dependencies =
+            &dependencies.with_relocated_pkg_config(&layout.root.join("pkgconfig"))?;
         let exit_codes = self.system.configure_and_build(&BuildStep {
             request,
             toolchain: &toolchain,

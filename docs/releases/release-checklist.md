@@ -1,6 +1,6 @@
 # Crux Maintainer Release Checklist
 
-**Target Version**: v0.2.2  
+**Target Version**: v0.2.3  
 **Audience**: Crux Maintainers & Repository Owner  
 
 This checklist must be executed and fully verified prior to creating release tags or publishing packages.
@@ -32,15 +32,18 @@ Execute within the Nix development environment (`nix develop`):
 - [ ] **Comprehensive Test Suite**:
   ```bash
   cargo test
+  CRUX_REQUIRE_MESON_TESTS=1 cargo test --test meson_packages
   ```
-  *Requirement: all automated tests passing.*
+  *Requirement: all automated tests passing, none skipped.*
+
+- [ ] **Local CI run** with `act`, before pushing, and a green CI run on the exact commit to be tagged.
 
 ---
 
 ## Phase 2: Metadata & Licensing Audit
 
 - [ ] **Verify `Cargo.toml` Metadata**:
-  - `version = "0.2.2"` matches planned release.
+  - `version = "0.2.3"` matches planned release.
   - `rust-version = "1.85.0"` accurately reflects MSRV.
   - `license = "MIT"` declared.
   - `description`, `repository`, `homepage`, `readme`, `keywords`, and `categories` are complete.
@@ -119,10 +122,12 @@ Execute within the Nix development environment (`nix develop`):
 
 *Note: Tagging and release publication are reserved for the repository owner. Automated agents are strictly prohibited from performing Git operations.*
 
+- [ ] Set the release date of the `[0.2.3]` changelog entries and the release notes.
+- [ ] Merging to `main` publishes the website and the installer default version, so tag right after CI passes.
 - [ ] Ensure Git working tree is clean: `git status`.
 - [ ] Create signed release tag:
   ```bash
-  git tag -s v0.2.2 -m "Release v0.2.2: Build configuration, sanitizers, and terminal UI"
+  git tag -s v0.2.3 -m "Release v0.2.3: Build stabilization, linker scripts, and project commands"
   ```
 - [ ] Push commits and tag to remote:
   ```bash

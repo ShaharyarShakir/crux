@@ -242,9 +242,19 @@ pub struct AppFingerprintInputs<'a> {
 ///
 /// Compiler identity is the family, exact version, target triple and path;
 /// flags keep their declared order because later flags override earlier
-/// ones. The format is versioned (`crux-app-build-v1`) so it can evolve
-/// without colliding with older records.
+/// ones. The format is versioned (`crux-app-build-v2`) so it can evolve
+/// without colliding with older records. Version 2 discards the trees of
+/// Crux 0.2.2 and earlier, whose CMake caches may hold stale ambient flags.
 pub fn app_build_fingerprint(inputs: &AppFingerprintInputs<'_>) -> String {
+    app_build_fingerprint_with_fields(inputs, &[])
+}
+
+/// [`app_build_fingerprint`] with further labelled inputs: the ambient compiler
+/// environment and other settings outside [`AppFingerprintInputs`].
+pub(crate) fn app_build_fingerprint_with_fields(
+    inputs: &AppFingerprintInputs<'_>,
+    extra: &[(&str, &[u8])],
+) -> String {
     let mut hasher = Sha256::new();
     let mut field = |label: &str, value: &[u8]| {
         hasher.update(label.as_bytes());
@@ -254,7 +264,7 @@ pub fn app_build_fingerprint(inputs: &AppFingerprintInputs<'_>) -> String {
         hasher.update(value);
         hasher.update(b"\n");
     };
-    field("format", b"crux-app-build-v1");
+    field("format", b"crux-app-build-v2");
     field(
         "compiler.family",
         inputs.compiler.family.to_string().as_bytes(),
@@ -273,6 +283,9 @@ pub fn app_build_fingerprint(inputs: &AppFingerprintInputs<'_>) -> String {
     field("settings", &inputs.settings.canonical_bytes());
     for dependency in inputs.dependency_fingerprints {
         field("dependency", dependency.as_bytes());
+    }
+    for (label, value) in extra {
+        field(label, value);
     }
     format!("sha256:{:x}", hasher.finalize())
 }

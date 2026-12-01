@@ -5,6 +5,8 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  # The release workflow calls this one, so nothing is published untested.
+  workflow_call:
 
 # Least privilege: CI only needs to read the repository. Pull requests from
 # forks always receive a read-only token; this makes pushes match.
@@ -18,37 +20,17 @@ env:
 jobs:
   quality-and-tests:
     name: Code Quality & Test Suite (Linux)
-    runs-on: ubuntu-latest
+    # Pinned: `ubuntu-latest` moves, and the tool checks below depend on it.
+    runs-on: ubuntu-26.04
+    env:
+      # A missing or outdated Meson fails every step instead of skipping tests.
+      CRUX_REQUIRE_MESON_TESTS: "1"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          fetch-depth: 0
-
-      - name: Detect test changes
-        id: changes
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            base="origin/$BASE_REF"
-            changed="$(git diff --name-only "$base"...HEAD)"
-          elif [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            changed="$(git diff --name-only "$BEFORE" HEAD)"
-          else
-            # New branch or initial commit: treat everything as changed.
-            changed="$(git ls-files)"
-          fi
-          if printf '%s\n' "$changed" | grep -q '^tests/'; then
-            echo "tests_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "tests_changed=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Configure Git identity
         # Tests create local fixture repositories and commits. They are owned
@@ -65,7 +47,7 @@ jobs:
           rustup component add rustfmt clippy
 
       - name: Install build tools (Meson, Ninja, pkg-config)
-        if: steps.changes.outputs.tests_changed == 'true'
+        shell: bash
         # Pin the floor of the supported range: Meson integration tests must
         # never silently skip because the runner shipped older tools.
         run: |
@@ -79,8 +61,12 @@ jobs:
           ninja --version
           pkg-config --version
           test "$(meson --version)" = "1.10.2"
-          test "$(ninja --version)" = "1.13.2"
-          test "$(pkg-config --version)" = "0.29.2"
+          # The PyPI wheel reports a build suffix, such as
+          # `1.13.2.git.kitware.jobserver-pipe-1`.
+          [[ "$(ninja --version)" =~ ^1\.13\.2(\..*)?$ ]]
+          # pkg-config comes from the distribution (pkgconf on Ubuntu), so only
+          # a minimum can be required.
+          dpkg --compare-versions "$(pkg-config --version)" ge 0.29.2
 
       - name: 1. Verify code formatting
         run: cargo fmt --check
@@ -92,13 +78,9 @@ jobs:
         run: cargo check --all-targets
 
       - name: 4. Execute test suite
-        if: steps.changes.outputs.tests_changed == 'true'
         run: cargo test
 
       - name: 4b. Meson integration tests (required)
-        if: steps.changes.outputs.tests_changed == 'true'
-        env:
-          CRUX_REQUIRE_MESON_TESTS: "1"
         run: cargo test --test meson_packages
 
       - name: 5. Build optimized release binary

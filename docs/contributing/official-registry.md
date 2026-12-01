@@ -40,6 +40,10 @@ system = "cmake"
 4. **Keep identity stable.** Package names are case-sensitive. Do not rename an existing package without a migration plan.
 5. **Do not add timestamps, generated checksums, or local paths.**
 
+## Meson and schema versions
+
+Do not add `system = "meson"`, `meson_args` or `schema_version` to `registry/` yet: released clients up to v0.2.1 reject the whole registry when they meet an unknown key. `meson_args` entries must have the form `-Dname=value`.
+
 ## Verification matrix
 
 A package may be marked **Verified** in [`docs/guides/official-package-catalog.md`](../guides/official-package-catalog.md) only after all of the following pass on Linux x86_64:

@@ -16,14 +16,17 @@
 //! internal backend managed entirely by Crux.
 
 use super::BuildError;
+use super::app_environment::AppEnvironment;
 use super::dependency::{AppDependencyPlan, plan_app_dependencies};
 use super::discovery::{DiscoveredSources, DiscoveryError, discover_sources_with_roots};
-use super::fingerprint::{AppFingerprintInputs, app_build_fingerprint};
-use super::generator::{AppCMakeConfig, generate_app_cmakelists, sanitize_target_name};
+use super::fingerprint::{AppFingerprintInputs, app_build_fingerprint_with_fields};
+use super::generator::{
+    AppCMakeConfig, generate_app_cmakelists, linker_script_section, sanitize_target_name,
+};
 use super::metadata::BuildProfile;
-use super::sanitizer::check_sanitizer_support;
+use super::sanitizer::check_sanitizer_support_with_args;
 use super::toolchain::{
-    CompilerFamily, ProjectToolchain, ToolchainError, detect_project_toolchain, find_in_path,
+    CompilerFamily, ProjectToolchain, ToolchainError, detect_application_toolchain, find_in_path,
 };
 use crate::core::filesystem::write_atomically;
 use crate::core::process::{
@@ -33,7 +36,7 @@ use crate::core::process::{
 use crate::project::config::ProjectConfig;
 use crate::project::import::ImportMetadata;
 use crate::project::manifest::{
-    ProjectLanguage, default_standard_for_language, normalize_standard,
+    ProjectLanguage, default_standard_for_language, load_project_commands, normalize_standard,
 };
 use crate::resolution::lockfile::{LOCKFILE_FILENAME, Lockfile};
 use std::fs;
@@ -255,7 +258,7 @@ impl AppBuildModel {
         );
 
         // 5. Detect and validate the compiler via the M18 toolchain engine.
-        let toolchain = detect_project_toolchain(language, Some(&standard)).map_err(|err| {
+        let toolchain = detect_application_toolchain(language, Some(&standard)).map_err(|err| {
             match err {
                 ToolchainError::CompilerNotFound {
                     language,
@@ -279,7 +282,15 @@ impl AppBuildModel {
 
         // 5b. Requested sanitizers must be buildable with this exact compiler;
         //     they are never silently dropped.
-        check_sanitizer_support(&toolchain.compiler, &config.build)?;
+        let environment = AppEnvironment::resolve(language, &toolchain.compiler.path);
+        check_sanitizer_support_with_args(
+            &toolchain.compiler,
+            environment.compiler_args(),
+            &config.build,
+        )?;
+
+        // 5c. A configured linker script must exist and be usable.
+        resolve_linker_script(&project_root, &toolchain)?;
 
         // 6. Load Crux import metadata and discover application sources.
         //    Projects without import metadata retain canonical src/ behavior.
@@ -341,22 +352,44 @@ impl AppBuildModel {
 
     /// Fingerprint of everything that can change this build's compiled output.
     pub fn build_fingerprint(&self) -> String {
+        // An unreadable manifest or script fails the build in `execute`.
+        let linker_script = load_project_commands(&self.project_root)
+            .ok()
+            .and_then(|commands| commands.linker_script);
+        self.fingerprint_for(&self.environment(), linker_script.as_deref())
+    }
+
+    fn environment(&self) -> AppEnvironment {
+        AppEnvironment::resolve(self.language, &self.toolchain.compiler.path)
+    }
+
+    fn fingerprint_for(&self, environment: &AppEnvironment, linker_script: Option<&str>) -> String {
         let dependency_fingerprints: Vec<String> = self
             .dependencies
             .dependencies
             .iter()
             .map(|d| format!("{}@{}:{}", d.name, d.version, d.fingerprint))
             .collect();
-        app_build_fingerprint(&AppFingerprintInputs {
-            compiler: &self.toolchain.compiler,
-            language: self.language,
-            standard: &self.standard,
-            profile: self.profile.as_str(),
-            cmake_version: &self.cmake.version,
-            generator: self.cmake.generator.as_deref(),
-            settings: &self.config.build,
-            dependency_fingerprints: &dependency_fingerprints,
-        })
+        app_build_fingerprint_with_fields(
+            &AppFingerprintInputs {
+                compiler: &self.toolchain.compiler,
+                language: self.language,
+                standard: &self.standard,
+                profile: self.profile.as_str(),
+                cmake_version: &self.cmake.version,
+                generator: self.cmake.generator.as_deref(),
+                settings: &self.config.build,
+                dependency_fingerprints: &dependency_fingerprints,
+            },
+            &{
+                let mut fields = environment.fingerprint_fields();
+                // The declared path; edits to the script itself only relink.
+                if let Some(script) = linker_script {
+                    fields.push(("linker_script", script.as_bytes()));
+                }
+                fields
+            },
+        )
     }
 
     /// Returns the project name.
@@ -506,7 +539,14 @@ impl AppBuildEngine {
 
         // 3b. Discard a build tree produced under a different configuration
         //     (compiler version, flags, sanitizers, profile, dependencies).
-        let fingerprint = model.build_fingerprint();
+        let environment = model.environment();
+        let linker_script = resolve_linker_script(&model.project_root, &model.toolchain)?;
+        let fingerprint = model.fingerprint_for(
+            &environment,
+            linker_script
+                .as_ref()
+                .map(|(declared, _)| declared.as_str()),
+        );
         let fingerprint_path = model.layout.profile_dir.join(BUILD_FINGERPRINT_FILE);
         let previous = fs::read_to_string(&fingerprint_path).ok();
         let has_prior_tree = model.layout.profile_dir.join("CMakeCache.txt").exists();
@@ -532,7 +572,7 @@ impl AppBuildEngine {
         let dependency_compile_options = model.dependencies.compile_options();
         let dependency_link_options = model.dependencies.link_options();
 
-        let generated_content = generate_app_cmakelists(&AppCMakeConfig {
+        let mut generated_content = generate_app_cmakelists(&AppCMakeConfig {
             project_root: &model.project_root,
             target_name: &model.target.name,
             project_version: &format!(
@@ -551,6 +591,9 @@ impl AppBuildEngine {
             dependency_link_options: &dependency_link_options,
             build_settings: &model.config.build,
         })?;
+        if let Some((_, script)) = &linker_script {
+            generated_content.push_str(&linker_script_section(&model.target.name, script));
+        }
         write_if_changed(
             &model.layout.generated_cmake_path,
             generated_content.as_bytes(),
@@ -567,21 +610,14 @@ impl AppBuildEngine {
         if let Some(generator) = &model.cmake.generator {
             configure.arg("-G").arg(generator);
         }
-        match model.language {
-            ProjectLanguage::C => {
-                configure.arg(format!(
-                    "-DCMAKE_C_COMPILER={}",
-                    model.toolchain.compiler.path.display()
-                ));
-            }
-            ProjectLanguage::Cpp => {
-                configure.arg(format!(
-                    "-DCMAKE_CXX_COMPILER={}",
-                    model.toolchain.compiler.path.display()
-                ));
-            }
+        let mut compiler_argument = std::ffi::OsString::from(match model.language {
+            ProjectLanguage::C => "-DCMAKE_C_COMPILER=",
+            ProjectLanguage::Cpp => "-DCMAKE_CXX_COMPILER=",
             ProjectLanguage::Other => unreachable!("language validated during model preparation"),
-        }
+        });
+        compiler_argument.push(environment.cmake_compiler(&model.toolchain.compiler.path));
+        configure.arg(compiler_argument);
+        environment.apply(&mut configure);
         if verbose {
             configure.arg("--log-level=VERBOSE");
         }
@@ -633,6 +669,8 @@ impl AppBuildEngine {
 
         // 6. Compile.
         let mut build = Command::new(&model.cmake.path);
+        // CMake may re-run configuration from the build step.
+        environment.apply(&mut build);
         build.arg("--build").arg(&model.layout.profile_dir);
         build
             .arg("--config")
@@ -715,6 +753,36 @@ impl AppBuildEngine {
         let model = self.prepare(request)?;
         self.execute(&model, request.force, request.verbose)
     }
+}
+
+/// The configured linker script as declared and as an absolute path.
+fn resolve_linker_script(
+    project_root: &Path,
+    toolchain: &ProjectToolchain,
+) -> Result<Option<(String, PathBuf)>, BuildError> {
+    let commands = load_project_commands(project_root)
+        .map_err(|err| BuildError::InvalidConfiguration(err.to_string()))?;
+    let Some(declared) = commands.linker_script else {
+        return Ok(None);
+    };
+    let family = toolchain.compiler.family;
+    if !matches!(family, CompilerFamily::Gcc | CompilerFamily::Clang) {
+        return Err(BuildError::InvalidConfiguration(format!(
+            "[build] linker_script is supported only with GCC and Clang using a GNU-style \
+             linker, not with {family}"
+        )));
+    }
+    let path = project_root.join(&declared);
+    let problem = match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => return Ok(Some((declared, path))),
+        Ok(_) => "is not a regular file".to_string(),
+        Err(err) => format!("cannot be read: {err}"),
+    };
+    Err(BuildError::InvalidConfiguration(format!(
+        "linker script '{}' set by [build] linker_script {problem}; relative paths are resolved \
+         against the project root",
+        path.display()
+    )))
 }
 
 fn map_discovery_error(error: DiscoveryError) -> BuildError {

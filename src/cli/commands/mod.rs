@@ -25,6 +25,7 @@ pub mod init;
 pub mod install;
 pub mod integrate;
 pub mod lock;
+mod project_commands;
 pub mod registry;
 pub mod remove;
 pub mod resolve;

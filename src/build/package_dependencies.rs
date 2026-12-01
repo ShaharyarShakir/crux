@@ -3,19 +3,22 @@
 //! A package build sees the installations of its locked dependencies, direct
 //! and transitive, and its fingerprint covers exactly that set. Everything here
 //! comes from validated installations and their `installed.toml` inventories;
-//! no directory is guessed or scanned, and no installed `.cmake` or `.pc` file
-//! is parsed.
+//! no directory is guessed, and no installed `.cmake` file is parsed. `.pc`
+//! files are only read to give the build copies with relocated paths (see
+//! [`super::pc_relocation`]).
 //!
 //! Application linking is separate: see [`super::dependency`].
 
 use super::BuildError;
 use super::metadata::BuildProfile;
+use super::pc_relocation::{pin_pcfiledir, relocate};
 use super::selection::{SEARCH_PATH_VARIABLES, ToolchainSelection};
 use crate::install::InstalledFile;
 use crate::integrate::validation::validate_package_installation;
 use crate::lock::LockedPackage;
 use crate::package::PackageId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -30,6 +33,8 @@ struct PackageDependency {
     module_dirs: BTreeSet<PathBuf>,
     /// Directories holding `.pc` files.
     pkg_config_dirs: BTreeSet<PathBuf>,
+    /// A prefix of relocated `.pc` copies, searched before `prefix`.
+    relocated_prefix: Option<PathBuf>,
 }
 
 /// The dependency closure of one package, ordered by package name.
@@ -138,6 +143,7 @@ impl BuildDependencies {
                 prefix,
                 module_dirs,
                 pkg_config_dirs,
+                relocated_prefix: None,
             },
         );
     }
@@ -173,6 +179,40 @@ impl BuildDependencies {
             .map(PathBuf::as_path)
     }
 
+    /// These dependencies with every `.pc` directory that needs relocation
+    /// replaced by a copy below `scratch`, which is rewritten from scratch.
+    /// The copies keep the installation's layout, because CMake also looks for
+    /// `.pc` files below the entries of `CMAKE_PREFIX_PATH`.
+    pub(crate) fn with_relocated_pkg_config(&self, scratch: &Path) -> Result<Self, BuildError> {
+        if scratch.exists() {
+            fs::remove_dir_all(scratch)?;
+        }
+        let mut relocated = self.clone();
+        for (name, dependency) in &mut relocated.0 {
+            let overlay = scratch.join(name);
+            let Some(prefix) = dependency.prefix.to_str().map(str::to_string) else {
+                continue;
+            };
+            let mut dirs = BTreeSet::new();
+            for dir in &dependency.pkg_config_dirs {
+                let copy = dir
+                    .strip_prefix(&dependency.prefix)
+                    .map(|relative| overlay.join(relative));
+                match copy {
+                    Ok(copy) if relocate_directory(dir, &prefix, &copy)? => {
+                        dependency.relocated_prefix = Some(overlay.clone());
+                        dirs.insert(copy);
+                    }
+                    _ => {
+                        dirs.insert(dir.clone());
+                    }
+                }
+            }
+            dependency.pkg_config_dirs = dirs;
+        }
+        Ok(relocated)
+    }
+
     /// Adds the dependency search paths to a build command. Crux entries go
     /// first, followed by the values `selection` captured and fingerprinted.
     /// Must run after `extra_env` has been applied to `command`.
@@ -181,7 +221,12 @@ impl BuildDependencies {
         command: &mut Command,
         selection: &ToolchainSelection,
     ) -> Result<(), BuildError> {
-        let prefixes = self.0.values().map(|d| &d.prefix).collect::<Vec<_>>();
+        let prefixes = self
+            .0
+            .values()
+            .filter_map(|d| d.relocated_prefix.as_ref())
+            .chain(self.0.values().map(|d| &d.prefix))
+            .collect::<Vec<_>>();
         let pkg_config = self
             .0
             .values()
@@ -207,6 +252,43 @@ impl BuildDependencies {
         }
         Ok(())
     }
+}
+
+/// Copies every `.pc` file of `dir` into `copy` when at least one of them
+/// needs its paths relocated, and says whether it did.
+fn relocate_directory(dir: &Path, prefix: &str, copy: &Path) -> Result<bool, BuildError> {
+    let mut files = BTreeMap::new();
+    let mut needed = false;
+    let installed = |below: &str| {
+        Path::new(prefix)
+            .join(below.trim_start_matches('/'))
+            .exists()
+    };
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "pc") {
+            continue;
+        }
+        let (Some(name), Ok(content)) = (path.file_name(), fs::read_to_string(&path)) else {
+            continue;
+        };
+        // Decided on the original text: a `${pcfiledir}` prefix is relocatable.
+        let relocated = relocate(&content, prefix, &installed);
+        needed |= relocated.is_some();
+        let content = relocated.unwrap_or(content);
+        let content = match dir.to_str() {
+            Some(dir) => pin_pcfiledir(&content, dir),
+            None => content,
+        };
+        files.insert(name.to_os_string(), content);
+    }
+    if needed {
+        fs::create_dir_all(copy)?;
+        for (name, content) in files {
+            fs::write(copy.join(name), content)?;
+        }
+    }
+    Ok(needed)
 }
 
 #[cfg(test)]

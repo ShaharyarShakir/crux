@@ -14,7 +14,7 @@ Every entry records an exact upstream archive URL and a SHA-256 digest computed 
 | Tier | Meaning |
 |---|---|
 | **Verified** | Built, installed, integrated, and consumed by a real C/C++ application on Linux x86_64. |
-| **Catalog only** | Discoverable with verified source metadata, but Crux cannot build it yet because the upstream build system is not CMake. `crux build` and `crux install` reject these entries explicitly. |
+| **Catalog only** | Discoverable with verified source metadata, but Crux cannot build it yet because the upstream build system is neither CMake nor Meson. `crux build` and `crux install` reject these entries explicitly. |
 | **Deferred** | Tracked in the target catalog but not registered because it is a toolchain/runtime replacement or environment package rather than a normal linkable library. |
 
 The verified CMake tier for M22 is:

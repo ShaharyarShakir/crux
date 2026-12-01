@@ -7,18 +7,28 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.2)"
+        description: "Release tag (e.g. v0.2.3)"
         required: true
-        default: "v0.2.2"
+        default: "v0.2.3"
 
 # Least privilege by default; only the release job may write (to publish).
 permissions:
   contents: read
 
 jobs:
+  # The full CI suite. This job and the build use the same commit, the one that
+  # triggered the run.
+  tests:
+    name: Required tests
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   build-release:
     name: Build & Package Release (x86_64-unknown-linux-gnu)
-    runs-on: ubuntu-latest
+    # Never add `if: always()` or similar: a failed test job must stop here.
+    needs: tests
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
 
@@ -56,10 +66,21 @@ jobs:
           # Whole-string match (bash [[ =~ ]]), so a value containing a newline
           # can never pass validation or inject extra $GITHUB_OUTPUT keys.
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::invalid release tag '$TAG' (expected e.g. v0.2.2)"
+            echo "::error::invalid release tag '$TAG' (expected e.g. v0.2.3)"
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      # A manual run must be started from the tag itself, or the tested and
+      # built commit would not be the one the release is named after.
+      - name: Require the run to be on the release tag
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            echo "::error::run this workflow from the tag $TAG (Use workflow from: Tags), not $GITHUB_REF"
+            exit 1
+          fi
 
       - name: Build release binary
         run: cargo build --release --target x86_64-unknown-linux-gnu
