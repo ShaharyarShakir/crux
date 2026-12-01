@@ -156,43 +156,31 @@ pub fn plan_app_dependencies(
         locked_by_name.insert(pkg.name.as_str(), pkg);
     }
 
-    // Deterministic depth-first traversal. Pushing a package before visiting
-    // its dependencies yields a dependents-before-dependencies link order.
-    let mut ordered_names = Vec::new();
-    let mut visited = BTreeSet::new();
-    let mut stack = Vec::new();
-    for dep in direct.iter().rev() {
-        stack.push(dep.name().as_str().to_string());
-    }
-
-    while let Some(name) = stack.pop() {
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-
-        let Some(locked) = locked_by_name.get(name.as_str()) else {
-            let requirement = direct
+    let ordered_names = link_order(direct.iter().map(|dep| dep.name().as_str()), |name| {
+        let locked = locked_by_name.get(name)?;
+        Some(
+            locked
+                .dependencies
                 .iter()
-                .find(|d| d.name().as_str() == name)
-                .map(|d| d.version_req().to_string())
-                .unwrap_or_else(|| "*".to_string());
-            return Err(BuildError::MissingDependency {
-                name: name.clone(),
-                version: requirement,
-                profile: profile.to_string(),
-                reason: "the dependency is declared in crux.toml but missing from crux.lock; \
+                .map(|d| d.name().as_str())
+                .collect(),
+        )
+    })
+    .map_err(|name| {
+        let requirement = direct
+            .iter()
+            .find(|d| d.name().as_str() == name)
+            .map(|d| d.version_req().to_string())
+            .unwrap_or_else(|| "*".to_string());
+        BuildError::MissingDependency {
+            name,
+            version: requirement,
+            profile: profile.to_string(),
+            reason: "the dependency is declared in crux.toml but missing from crux.lock; \
                      run 'crux lock' to update the lockfile"
-                    .to_string(),
-            });
-        };
-
-        ordered_names.push(name.clone());
-
-        // Locked dependency lists are already sorted deterministically.
-        for dep in locked.dependencies.iter().rev() {
-            stack.push(dep.name().as_str().to_string());
+                .to_string(),
         }
-    }
+    })?;
 
     let mut validated_packages = Vec::with_capacity(ordered_names.len());
     for name in &ordered_names {
@@ -236,6 +224,33 @@ pub fn plan_app_dependencies(
     }
 
     Ok(AppDependencyPlan { dependencies })
+}
+
+/// Orders `direct` and everything they depend on so that each package comes
+/// before all of its dependencies, as single-pass linkers require. This is the
+/// reverse postorder of a depth-first walk. The walk takes the last package
+/// first, so unrelated packages keep their declared order once reversed.
+/// `dependencies_of` returns `None` for an unknown package, whose name is then
+/// the error.
+fn link_order<'a>(
+    direct: impl Iterator<Item = &'a str>,
+    dependencies_of: impl Fn(&'a str) -> Option<Vec<&'a str>>,
+) -> Result<Vec<String>, String> {
+    let mut order = Vec::new();
+    let mut visited = BTreeSet::new();
+    // `true` marks a package whose dependencies have all been emitted.
+    let mut stack: Vec<(&str, bool)> = direct.map(|name| (name, false)).collect();
+    while let Some((name, done)) = stack.pop() {
+        if done {
+            order.push(name.to_string());
+        } else if visited.insert(name) {
+            let dependencies = dependencies_of(name).ok_or_else(|| name.to_string())?;
+            stack.push((name, true));
+            stack.extend(dependencies.into_iter().map(|d| (d, false)));
+        }
+    }
+    order.reverse();
+    Ok(order)
 }
 
 fn build_link_entry(
@@ -583,5 +598,32 @@ mod tests {
         assert_eq!(plan.dependencies[0].link_libraries.len(), 1);
         assert_eq!(plan.dependencies[0].runtime_directories.len(), 1);
         let _ = fs::remove_dir_all(root);
+    }
+
+    fn ordered(graph: &[(&str, &[&str])], direct: &[&str]) -> Vec<String> {
+        let graph: BTreeMap<&str, &[&str]> = graph.iter().copied().collect();
+        link_order(direct.iter().copied(), |name| {
+            graph.get(name).map(|deps| deps.to_vec())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn shared_dependencies_follow_every_dependent() {
+        let diamond: &[(&str, &[&str])] = &[("aaa", &["zed"]), ("bbb", &["zed"]), ("zed", &[])];
+        assert_eq!(ordered(diamond, &["aaa", "bbb"]), ["aaa", "bbb", "zed"]);
+
+        // A direct dependency that is also a transitive one of a later package.
+        let late: &[(&str, &[&str])] = &[("aaa", &[]), ("bbb", &["ccc"]), ("ccc", &["aaa"])];
+        assert_eq!(ordered(late, &["aaa", "bbb"]), ["bbb", "ccc", "aaa"]);
+
+        // A tree keeps the order it had before.
+        let tree: &[(&str, &[&str])] = &[("a", &["x"]), ("b", &["y"]), ("x", &[]), ("y", &[])];
+        assert_eq!(ordered(tree, &["a", "b"]), ["a", "x", "b", "y"]);
+
+        assert_eq!(
+            link_order(["gone"].into_iter(), |_| None),
+            Err("gone".to_string())
+        );
     }
 }

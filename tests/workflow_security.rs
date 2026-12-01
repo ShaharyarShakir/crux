@@ -237,3 +237,54 @@ fn release_tag_validation_rejects_hostile_tags() {
     }
     let _ = fs::remove_dir_all(&temp);
 }
+
+fn workflow(name: &str) -> String {
+    workflows()
+        .into_iter()
+        .find(|(path, _)| path.file_name().is_some_and(|f| f == name))
+        .unwrap_or_else(|| panic!("missing workflow {name}"))
+        .1
+}
+
+/// No change-detection or other condition may skip a CI step, and a missing
+/// Meson must fail instead of skipping the Meson tests.
+#[test]
+fn ci_runs_every_step_and_requires_meson() {
+    let ci = workflow("ci.yml");
+    for line in ci.lines() {
+        let trimmed = line.trim_start().trim_start_matches("- ");
+        assert!(
+            !trimmed.starts_with("if:") && !trimmed.starts_with("continue-on-error:"),
+            "ci.yml must not skip or ignore steps: {line}"
+        );
+        assert!(!trimmed.starts_with("paths"), "ci.yml path filter: {line}");
+    }
+    assert!(ci.contains("run: cargo test\n"));
+    assert!(ci.contains("run: cargo test --test meson_packages\n"));
+    assert!(ci.contains("CRUX_REQUIRE_MESON_TESTS: \"1\""));
+}
+
+/// Publishing depends on the CI workflow passing for the released commit.
+#[test]
+fn release_requires_the_ci_workflow() {
+    let ci = workflow("ci.yml");
+    let release = workflow("release.yml");
+    assert!(ci.contains("  workflow_call:\n"));
+    assert!(release.contains("uses: ./.github/workflows/ci.yml\n"));
+    assert!(release.contains("    needs: tests\n"));
+    assert!(
+        !release
+            .lines()
+            .any(|line| line.trim_start().starts_with("if:")),
+        "a condition in release.yml could publish after failed tests"
+    );
+    // Both check out the triggering commit, which must be the release tag. A
+    // `ref:` input would also stop `act` from testing the local tree.
+    for text in [&ci, &release] {
+        assert!(!text.lines().any(|line| line.trim().starts_with("ref:")));
+    }
+    let guard = release
+        .find("if [ \"$GITHUB_REF\" != \"refs/tags/$TAG\" ]; then")
+        .expect("release checks that it runs on the tag");
+    assert!(guard < release.find("cargo build --release").unwrap());
+}

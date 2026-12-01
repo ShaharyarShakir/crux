@@ -87,7 +87,7 @@ Meson support is available in the build engine, but no official catalog entry ma
 
 ## Package definition compatibility
 
-`package.toml` uses one compatibility mechanism: the optional numeric `[package] schema_version` field. Omitting it means the current schema (2). Schema 1 is the pre-Meson definition format and cannot declare `meson_args`. Schema 2 adds optional `[build] meson_args`, an argv-only list of Meson options kept in declared order; it never accepts shell strings or concatenated options. Crux rejects `--prefix`, `--libdir`, `--default-library`, `--wrap-mode`, and the other options it owns with an actionable error.
+`package.toml` uses one compatibility mechanism: the optional numeric `[package] schema_version` field. Omitting it means the current schema (2). Schema 1 is the pre-Meson definition format and cannot declare `meson_args`. Schema 2 adds optional `[build] meson_args`, an argv-only list of Meson options kept in declared order; it never accepts shell strings or concatenated options. Each entry must have the form `-Dname=value`. Crux rejects the options it owns: `backend`, `buildtype`, `debug`, `optimization`, `prefix`, the install directories, `default_library`, `wrap_mode`, `pkgconfig.relocatable`, `pkg_config_path` and `cmake_prefix_path`, also in `subproject:` and `build.` form.
 
 A definition that declares a schema version newer than this client supports is skipped during registry loading. The rest of the registry remains available, and selecting that exact package produces a package-specific message telling the user to upgrade Crux or choose an older version. Do not add a minimum-client field, required-feature list, or other overlapping compatibility marker. Do not repurpose `cmake_args` for Meson options.
 

@@ -901,14 +901,61 @@ fn test_cli_fetch_unexpected_flag() {
     assert!(err_str.contains("unexpected argument '--bogus'"));
 }
 
+/// A local registry holding `fmt` 11.1.1, whose archive is a generated fixture
+/// already in the cache. The URL cannot resolve, so a cache miss fails instead
+/// of reaching the network. Writes the project's registry config and returns the
+/// archive digest.
+fn seed_offline_fmt(project_dir: &std::path::Path, cache_dir: &std::path::Path) -> String {
+    let archive = create_test_zip(&[("fmt-11.1.1/CMakeLists.txt", b"project(fmt)")]);
+    let digest = compute_sha256(&archive).digest().to_string();
+
+    let cache = SourceCache::new(cache_dir).unwrap();
+    fs::write(cache.archive_path(&digest), archive).unwrap();
+
+    let registry = project_dir.join("registry");
+    let package = registry.join("packages/fmt/11.1.1");
+    fs::create_dir_all(&package).unwrap();
+    // A registry must be a Git repository; no commit is needed.
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(&registry)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("registry/registry.toml"),
+        registry.join("registry.toml"),
+    )
+    .unwrap();
+    fs::write(
+        package.join("package.toml"),
+        format!(
+            "[package]\nname = \"fmt\"\nversion = \"11.1.1\"\n\n\
+             [source]\ntype = \"archive\"\n\
+             url = \"https://example.invalid/fmt-11.1.1.zip\"\n\
+             checksum = \"sha256:{digest}\"\n\n\
+             [build]\nsystem = \"cmake\"\n"
+        ),
+    )
+    .unwrap();
+
+    let crux_dir = project_dir.join(".crux");
+    fs::create_dir_all(&crux_dir).unwrap();
+    fs::write(
+        crux_dir.join("config.toml"),
+        format!(
+            "cache_dir = \"{}\"\n\n[registries.default]\npath = \"{}\"\n",
+            cache_dir.display(),
+            registry.display()
+        ),
+    )
+    .unwrap();
+    digest
+}
+
 #[test]
 fn test_cli_fetch_package_from_configured_registry() {
     let _guard = ENV_LOCK.lock().unwrap();
-
-    let seed_registry_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("registry");
-    if !seed_registry_path.join("registry.toml").is_file() {
-        return;
-    }
 
     let project_dir = unique_temp_dir("cli_fetch_pkg_proj");
     let cache_dir = unique_temp_dir("cli_fetch_pkg_cache");
@@ -921,23 +968,7 @@ version = \"0.1.0\"
 ";
     fs::write(project_dir.join("crux.toml"), manifest_content).unwrap();
 
-    // Configure registry and cache in .crux/config.toml
-    let crux_dir = project_dir.join(".crux");
-    fs::create_dir_all(&crux_dir).unwrap();
-    let config_content = format!(
-        "cache_dir = \"{}\"\n\n[registries.default]\npath = \"{}\"\n",
-        cache_dir.display(),
-        seed_registry_path.display()
-    );
-    fs::write(crux_dir.join("config.toml"), config_content).unwrap();
-
-    // Pre-populate cache with verified fmt 11.1.1 archive so fetch doesn't need external network
-    let cache = SourceCache::new(&cache_dir).unwrap();
-    let fmt_zip = create_test_zip(&[("fmt-11.1.1/CMakeLists.txt", b"project(fmt)")]);
-    let fmt_digest = "a25124e41c15c290b214c4dec588385153c91b47198dbacda6babce27edc4b45";
-    let archive_path = cache.archive_path(fmt_digest);
-    fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
-    fs::write(&archive_path, fmt_zip).unwrap();
+    let fmt_digest = seed_offline_fmt(&project_dir, &cache_dir);
 
     // Run crux fetch fmt@11.1.1 inside project_dir
     let orig_dir = std::env::current_dir().unwrap();
@@ -954,7 +985,8 @@ version = \"0.1.0\"
     assert!(res.is_ok(), "crux fetch failed: {err_str}");
     assert!(out_str.contains("Successfully acquired fmt 11.1.1"));
 
-    assert!(cache.has_valid_source(fmt_digest));
+    let cache = SourceCache::new(&cache_dir).unwrap();
+    assert!(cache.has_valid_source(&fmt_digest));
 
     let _ = fs::remove_dir_all(&project_dir);
     let _ = fs::remove_dir_all(&cache_dir);
@@ -963,11 +995,6 @@ version = \"0.1.0\"
 #[test]
 fn test_cli_fetch_all_dependencies_from_lockfile() {
     let _guard = ENV_LOCK.lock().unwrap();
-
-    let seed_registry_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("registry");
-    if !seed_registry_path.join("registry.toml").is_file() {
-        return;
-    }
 
     let project_dir = unique_temp_dir("cli_fetch_all_proj");
     let cache_dir = unique_temp_dir("cli_fetch_all_cache");
@@ -983,18 +1010,9 @@ fmt = \"^11.1\"
 ";
     fs::write(project_dir.join("crux.toml"), manifest_content).unwrap();
 
-    // Configure registry and cache in .crux/config.toml
-    let crux_dir = project_dir.join(".crux");
-    fs::create_dir_all(&crux_dir).unwrap();
-    let config_content = format!(
-        "cache_dir = \"{}\"\n\n[registries.default]\npath = \"{}\"\n",
-        cache_dir.display(),
-        seed_registry_path.display()
-    );
-    fs::write(crux_dir.join("config.toml"), config_content).unwrap();
+    let fmt_digest = seed_offline_fmt(&project_dir, &cache_dir);
 
     // Create crux.lock with fmt 11.1.1
-    let fmt_digest = "a25124e41c15c290b214c4dec588385153c91b47198dbacda6babce27edc4b45";
     let lock_content = format!(
         "\
 lockfile_version = 1
@@ -1008,13 +1026,6 @@ dependencies = []
 "
     );
     fs::write(project_dir.join("crux.lock"), lock_content).unwrap();
-
-    // Pre-populate cache archive
-    let cache = SourceCache::new(&cache_dir).unwrap();
-    let fmt_zip = create_test_zip(&[("fmt-11.1.1/CMakeLists.txt", b"project(fmt)")]);
-    let archive_path = cache.archive_path(fmt_digest);
-    fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
-    fs::write(&archive_path, fmt_zip).unwrap();
 
     let orig_dir = std::env::current_dir().unwrap();
     std::env::set_current_dir(&project_dir).unwrap();
@@ -1030,6 +1041,8 @@ dependencies = []
     assert!(res.is_ok(), "crux fetch failed: {err_str}");
     assert!(out_str.contains("Successfully acquired 1 dependencies:"));
     assert!(out_str.contains("fmt 11.1.1"));
+    let cache = SourceCache::new(&cache_dir).unwrap();
+    assert!(cache.has_valid_source(&fmt_digest));
 
     let _ = fs::remove_dir_all(&project_dir);
     let _ = fs::remove_dir_all(&cache_dir);

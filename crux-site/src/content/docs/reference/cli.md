@@ -12,7 +12,7 @@ Usage:
 ```
 
 - `-h, --help`: Display help information
-- `-V, --version`: Display Crux version (for example, `crux 0.2.2`)
+- `-V, --version`: Display Crux version (for example, `crux 0.2.3`)
 - `--color <auto|always|never>`: Control colored diagnostics. Precedence: `--color always/never` > `CLICOLOR_FORCE` > `NO_COLOR` > terminal detection.
 - `-q, --quiet`: Suppress routine progress; errors and warnings remain.
 - `-v, --verbose` / `-vv`: More detail, and with `-vv`, live CMake and compiler output.
@@ -267,4 +267,4 @@ crux integrate cmake --output .crux/cmake/custom-dependencies.cmake
 
 ## `[build]` manifest table
 
-`[project]` manifests may add `c_flags`, `cxx_flags`, `linker_flags` and `[build.sanitizers]` (`address`, `undefined`). They apply to the application only, never to dependencies. See [Build Configuration](../../guides/build-configuration/).
+`[project]` manifests may add `c_flags`, `cxx_flags`, `linker_flags` and `[build.sanitizers]` (`address`, `undefined`). They apply to the application only, never to dependencies. `[build] linker_script`, `[build] post_build` and `[run] command` configure the linker script, commands after a build, and what `crux run` executes; the last two run arbitrary programs. See [Build Configuration](../../guides/build-configuration/).

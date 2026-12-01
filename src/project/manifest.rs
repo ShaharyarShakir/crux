@@ -1,6 +1,7 @@
 //! Package manifest definitions, validation, parsing, and serialization.
 
 use super::build_settings::{BuildSettings, BuildSettingsError, RawBuildSettings};
+use super::commands::{ProjectCommands, RawRunSettings};
 pub use crate::package::{
     Dependency, DependencyError, NameValidationError, PackageId, PackageIdError, PackageMetadata,
     PackageName, validate_package_name,
@@ -283,6 +284,8 @@ struct RawManifest {
     dependencies: Option<BTreeMap<String, toml::Value>>,
     #[serde(default)]
     build: Option<RawBuildSettings>,
+    #[serde(default)]
+    run: Option<RawRunSettings>,
 }
 
 fn invalid_source(name: &str, error: impl Into<String>) -> ManifestValidationError {
@@ -639,84 +642,7 @@ impl Manifest {
 
     /// Parses a manifest from a TOML string and verifies its semantic validity.
     pub fn from_toml_str(content: &str) -> Result<Self, ManifestError> {
-        let raw: RawManifest = toml::from_str(content).map_err(ManifestError::Toml)?;
-
-        let (raw_pkg, is_project) = match (raw.project, raw.package) {
-            (Some(proj), None) => (proj, true),
-            (None, Some(pkg)) => (pkg, false),
-            (Some(_), Some(_)) => {
-                return Err(ManifestError::Toml(serde::de::Error::custom(
-                    "manifest cannot contain both [project] and [package] sections",
-                )));
-            }
-            (None, None) => {
-                return Err(ManifestError::Toml(serde::de::Error::custom(
-                    "missing [project] or [package] section in manifest",
-                )));
-            }
-        };
-
-        let name =
-            PackageName::new(&raw_pkg.name).map_err(ManifestValidationError::InvalidPackageName)?;
-
-        let version = semver::Version::parse(&raw_pkg.version).map_err(|err| {
-            ManifestValidationError::InvalidVersion(format!(
-                "invalid semantic version '{}': {err}",
-                raw_pkg.version
-            ))
-        })?;
-
-        let language = match raw_pkg.language {
-            Some(ref lang_str) => Some(lang_str.parse::<ProjectLanguage>()?),
-            None => None,
-        };
-
-        let standard = raw_pkg.standard.map(|s| normalize_standard(&s));
-
-        let mut package = PackageMetadata::new(name, version);
-        if let Some(desc) = raw_pkg.description {
-            package = package.with_description(desc);
-        }
-        if let Some(lic) = raw_pkg.license {
-            package = package.with_license(lic);
-        }
-        if let Some(hp) = raw_pkg.homepage {
-            package = package.with_homepage(hp);
-        }
-        if let Some(repo) = raw_pkg.repository {
-            package = package.with_repository(repo);
-        }
-
-        let mut dependencies = Vec::new();
-        if let Some(raw_deps) = raw.dependencies {
-            for (dep_name, dep_val) in raw_deps {
-                dependencies.push(parse_dependency_value(&dep_name, dep_val)?);
-            }
-        }
-
-        dependencies.sort();
-
-        let build = match raw.build {
-            Some(_) if !is_project => {
-                return Err(ManifestValidationError::BuildSectionNotAllowed.into());
-            }
-            Some(raw_build) => BuildSettings::from_raw(raw_build)
-                .map_err(ManifestValidationError::InvalidBuildSettings)?,
-            None => BuildSettings::default(),
-        };
-
-        let manifest = Manifest {
-            package,
-            dependencies,
-            language,
-            standard,
-            is_project,
-            build,
-        };
-
-        manifest.validate()?;
-
-        Ok(manifest)
+        parse_manifest(content).map(|(manifest, _)| manifest)
     }
 
     /// Reads and parses a manifest file from disk.
@@ -771,6 +697,109 @@ impl Manifest {
 
         out.push_str(&self.build.to_toml_section());
         out
+    }
+}
+
+/// Parses `crux.toml` into the manifest and the settings it does not carry.
+fn parse_manifest(content: &str) -> Result<(Manifest, ProjectCommands), ManifestError> {
+    let raw: RawManifest = toml::from_str(content).map_err(ManifestError::Toml)?;
+
+    let (raw_pkg, is_project) = match (raw.project, raw.package) {
+        (Some(proj), None) => (proj, true),
+        (None, Some(pkg)) => (pkg, false),
+        (Some(_), Some(_)) => {
+            return Err(ManifestError::Toml(serde::de::Error::custom(
+                "manifest cannot contain both [project] and [package] sections",
+            )));
+        }
+        (None, None) => {
+            return Err(ManifestError::Toml(serde::de::Error::custom(
+                "missing [project] or [package] section in manifest",
+            )));
+        }
+    };
+
+    let name =
+        PackageName::new(&raw_pkg.name).map_err(ManifestValidationError::InvalidPackageName)?;
+
+    let version = semver::Version::parse(&raw_pkg.version).map_err(|err| {
+        ManifestValidationError::InvalidVersion(format!(
+            "invalid semantic version '{}': {err}",
+            raw_pkg.version
+        ))
+    })?;
+
+    let language = match raw_pkg.language {
+        Some(ref lang_str) => Some(lang_str.parse::<ProjectLanguage>()?),
+        None => None,
+    };
+
+    let standard = raw_pkg.standard.map(|s| normalize_standard(&s));
+
+    let mut package = PackageMetadata::new(name, version);
+    if let Some(desc) = raw_pkg.description {
+        package = package.with_description(desc);
+    }
+    if let Some(lic) = raw_pkg.license {
+        package = package.with_license(lic);
+    }
+    if let Some(hp) = raw_pkg.homepage {
+        package = package.with_homepage(hp);
+    }
+    if let Some(repo) = raw_pkg.repository {
+        package = package.with_repository(repo);
+    }
+
+    let mut dependencies = Vec::new();
+    if let Some(raw_deps) = raw.dependencies {
+        for (dep_name, dep_val) in raw_deps {
+            dependencies.push(parse_dependency_value(&dep_name, dep_val)?);
+        }
+    }
+
+    dependencies.sort();
+
+    if raw.run.is_some() && !is_project {
+        return Err(ManifestError::Toml(serde::de::Error::custom(
+            "the [run] section is only supported in [project] manifests",
+        )));
+    }
+    let linker_script = raw.build.as_ref().and_then(|b| b.linker_script.clone());
+    let post_build = raw.build.as_ref().and_then(|b| b.post_build.clone());
+
+    let build = match raw.build {
+        Some(_) if !is_project => {
+            return Err(ManifestValidationError::BuildSectionNotAllowed.into());
+        }
+        Some(raw_build) => BuildSettings::from_raw(raw_build)
+            .map_err(ManifestValidationError::InvalidBuildSettings)?,
+        None => BuildSettings::default(),
+    };
+
+    let manifest = Manifest {
+        package,
+        dependencies,
+        language,
+        standard,
+        is_project,
+        build,
+    };
+
+    manifest.validate()?;
+
+    let commands = ProjectCommands::new(linker_script, post_build.unwrap_or_default(), raw.run)
+        .map_err(|error| ManifestError::Toml(serde::de::Error::custom(error)))?;
+
+    Ok((manifest, commands))
+}
+
+/// The command settings of the project in `project_dir`; none when there is no
+/// manifest, as in the scratch workspace of an ad-hoc run.
+pub(crate) fn load_project_commands(project_dir: &Path) -> Result<ProjectCommands, ManifestError> {
+    match fs::read_to_string(project_dir.join(MANIFEST_FILENAME)) {
+        Ok(content) => parse_manifest(&content).map(|(_, commands)| commands),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ProjectCommands::default()),
+        Err(err) => Err(ManifestError::Io(err)),
     }
 }
 

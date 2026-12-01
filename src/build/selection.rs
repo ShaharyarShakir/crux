@@ -10,6 +10,7 @@
 
 use super::BuildError;
 use super::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolchain};
+use crate::project::manifest::ProjectLanguage;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Environment variables build systems initialize compiler and linker flags from.
-const FLAG_VARIABLES: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
+pub(super) const FLAG_VARIABLES: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
 
 /// Inherited paths that decide what `find_package`, `find_library` and
 /// pkg-config discover.
@@ -287,6 +288,37 @@ impl ToolchainSelection {
     pub(crate) fn uses_toolchain_file(&self) -> bool {
         self.toolchain_file
     }
+}
+
+/// The compiler for one language of an application build, chosen by the same
+/// rules as for a package without overrides. The error names what was tried.
+pub(super) fn select_compiler(language: ProjectLanguage) -> Result<SelectedCompiler, String> {
+    let language = match language {
+        ProjectLanguage::C => C,
+        ProjectLanguage::Cpp => CXX,
+        ProjectLanguage::Other => return Err("none (not a C or C++ project)".to_string()),
+    };
+    let env_value = std::env::var_os(language.env_var);
+    let requested = env_value
+        .as_ref()
+        .map(|value| value.to_string_lossy().trim().to_string())
+        .filter(|value| !value.is_empty());
+    let path_var = std::env::var_os("PATH");
+    choose_compiler(
+        &language,
+        None,
+        None,
+        None,
+        env_value,
+        path_var.as_deref(),
+        false,
+    )
+    .ok()
+    .and_then(|choice| choice.compiler)
+    .ok_or_else(|| match requested {
+        Some(value) => format!("{}={value}", language.env_var),
+        None => format!("{}, {}", language.default, language.fallbacks.join(", ")),
+    })
 }
 
 fn choose_compiler(

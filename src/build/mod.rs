@@ -7,6 +7,7 @@
 
 pub mod adhoc;
 pub mod app;
+mod app_environment;
 pub mod dependency;
 pub mod discovery;
 pub mod engine;
@@ -14,6 +15,7 @@ pub mod fingerprint;
 pub mod generator;
 pub mod metadata;
 pub(crate) mod package_dependencies;
+mod pc_relocation;
 mod pipeline;
 pub(crate) mod pkg_config;
 pub mod sanitizer;

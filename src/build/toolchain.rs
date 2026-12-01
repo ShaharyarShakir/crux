@@ -1,5 +1,6 @@
 //! Build toolchain detection and environment inspection.
 
+use super::selection::select_compiler;
 use crate::project::manifest::{
     ProjectLanguage, default_standard_for_language, is_valid_c_standard, is_valid_cpp_standard,
     normalize_standard,
@@ -235,12 +236,22 @@ pub fn inspect_compiler(
     path: &Path,
     language: ProjectLanguage,
 ) -> Result<CompilerInfo, ToolchainError> {
+    inspect_compiler_with_args(path, &[], language)
+}
+
+/// Like [`inspect_compiler`], for a command such as `ccache gcc`.
+fn inspect_compiler_with_args(
+    path: &Path,
+    args: &[String],
+    language: ProjectLanguage,
+) -> Result<CompilerInfo, ToolchainError> {
     let resolved_path = find_in_path(path).ok_or_else(|| ToolchainError::CompilerNotFound {
         language,
         candidate_or_env: path.display().to_string(),
     })?;
 
     let version_output = Command::new(&resolved_path)
+        .args(args)
         .arg("--version")
         .output()
         .map_err(|e| ToolchainError::CompilerExecutionFailed {
@@ -291,7 +302,11 @@ pub fn inspect_compiler(
 
     // 2. Determine Version (prefer -dumpversion if available)
     let mut detected_version = None;
-    if let Ok(dump_out) = Command::new(&resolved_path).arg("-dumpversion").output() {
+    if let Ok(dump_out) = Command::new(&resolved_path)
+        .args(args)
+        .arg("-dumpversion")
+        .output()
+    {
         if dump_out.status.success() {
             let s = String::from_utf8_lossy(&dump_out.stdout).trim().to_string();
             if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.') {
@@ -312,7 +327,11 @@ pub fn inspect_compiler(
 
     // 3. Determine Target Triple (prefer -dumpmachine if available)
     let mut detected_target = None;
-    if let Ok(dump_out) = Command::new(&resolved_path).arg("-dumpmachine").output() {
+    if let Ok(dump_out) = Command::new(&resolved_path)
+        .args(args)
+        .arg("-dumpmachine")
+        .output()
+    {
         if dump_out.status.success() {
             let s = String::from_utf8_lossy(&dump_out.stdout).trim().to_string();
             if !s.is_empty() {
@@ -477,6 +496,14 @@ pub fn probe_standard_support(
     compiler: &CompilerInfo,
     standard: &str,
 ) -> Result<bool, ToolchainError> {
+    probe_standard_support_with_args(compiler, &[], standard)
+}
+
+pub(crate) fn probe_standard_support_with_args(
+    compiler: &CompilerInfo,
+    args: &[String],
+    standard: &str,
+) -> Result<bool, ToolchainError> {
     let (primary_flag, fallback_flag) = standard_to_flag(compiler.language, standard)?;
 
     let nanos = std::time::SystemTime::now()
@@ -521,6 +548,7 @@ pub fn probe_standard_support(
 
     // 1. Try primary standard flag
     let primary_success = Command::new(&compiler.path)
+        .args(args)
         .arg(format!("-std={primary_flag}"))
         .arg("-c")
         .arg(&src_file)
@@ -537,6 +565,7 @@ pub fn probe_standard_support(
     // 2. Try fallback standard flag if available
     if let Some(fallback) = fallback_flag {
         let fallback_success = Command::new(&compiler.path)
+            .args(args)
             .arg(format!("-std={fallback}"))
             .arg("-c")
             .arg(&src_file)
@@ -576,6 +605,38 @@ pub fn detect_project_toolchain_with_custom(
     }
 
     let compiler = detect_compiler_with_custom(language, custom_bin)?;
+    project_toolchain(language, requested_standard, compiler, &[])
+}
+
+/// The compiler an application build uses, and its fixed arguments. Unlike
+/// [`detect_compiler`], `CC` and `CXX` may be commands such as `ccache gcc`.
+pub(crate) fn detect_selected_compiler(
+    language: ProjectLanguage,
+) -> Result<(CompilerInfo, Vec<String>), ToolchainError> {
+    let not_found = |candidate_or_env| ToolchainError::CompilerNotFound {
+        language,
+        candidate_or_env,
+    };
+    let selected = select_compiler(language).map_err(not_found)?;
+    let compiler = inspect_compiler_with_args(&selected.path, &selected.args, language)?;
+    Ok((compiler, selected.args))
+}
+
+/// [`detect_project_toolchain`] for [`detect_selected_compiler`].
+pub(crate) fn detect_application_toolchain(
+    language: ProjectLanguage,
+    requested_standard: Option<&str>,
+) -> Result<ProjectToolchain, ToolchainError> {
+    let (compiler, args) = detect_selected_compiler(language)?;
+    project_toolchain(language, requested_standard, compiler, &args)
+}
+
+fn project_toolchain(
+    language: ProjectLanguage,
+    requested_standard: Option<&str>,
+    compiler: CompilerInfo,
+    args: &[String],
+) -> Result<ProjectToolchain, ToolchainError> {
     let platform = PlatformInfo::current();
 
     let standard = match requested_standard {
@@ -585,7 +646,7 @@ pub fn detect_project_toolchain_with_custom(
 
     let mut standard_supported = false;
     if let Some(ref std_str) = standard {
-        let supported = probe_standard_support(&compiler, std_str)?;
+        let supported = probe_standard_support_with_args(&compiler, args, std_str)?;
         if !supported {
             return Err(ToolchainError::UnsupportedStandard {
                 language,

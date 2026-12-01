@@ -3,8 +3,19 @@ title: Changelog
 description: Release notes and version history for Crux.
 ---
 
-## [0.2.2] - 2026-11-28
+## [0.2.3] - Unreleased
 
+- **New settings**: `[build] linker_script`, `[build] post_build` and `[run] command`. The last two execute programs chosen by the project, without a sandbox.
+- **Application builds**: `CFLAGS`, `CXXFLAGS` and `LDFLAGS` no longer persist from earlier builds; compiler commands such as `CC="ccache gcc"` work.
+- **Dependencies**: package builds find headers through CMake-generated `.pc` files; diamond dependency graphs link; Meson options owned by Crux cannot be overridden.
+- **Breaking**: `meson_args` accepts only `-Dname=value`, and options Crux manages are rejected in that form too.
+- **Release engineering**: CI runs all tests on every change, and releases require it to pass.
+
+## [0.2.2] - 2026-11-29
+
+- **Meson packages** (Meson 1.10+, Ninja 1.13+), exercised with test fixtures; no official registry package uses Meson yet. This and the next two entries were missing from the original notes.
+- **Dependencies** are visible to package builds, and dependents rebuild when a dependency changes.
+- **Package caching** covers the selected compilers and ambient flags. Packages rebuild once after upgrading.
 - **Build configuration**: `[build]` table with `c_flags`, `cxx_flags`, and `linker_flags` applied strictly to the local application as discrete CMake arguments without shell invocation.
 - **Sanitizers**: AddressSanitizer and UndefinedBehaviorSanitizer (`[build.sanitizers] address / undefined`) for GCC and Clang, verified by automated compile-and-link toolchain probes with structured diagnostics.
 - **Application build fingerprinting**: deterministic cache tracking compiler identity, flags in declared order, sanitizers, profile, CMake generator, and dependency graph hash with automatic invalidation.

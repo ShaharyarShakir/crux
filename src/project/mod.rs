@@ -2,6 +2,7 @@
 
 pub mod build_settings;
 pub mod check;
+pub(crate) mod commands;
 pub mod config;
 pub mod discovery;
 pub mod import;
