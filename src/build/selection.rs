@@ -10,12 +10,14 @@
 
 use super::BuildError;
 use super::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolchain};
+use super::target::{TargetCompiler, TargetToolchain};
 use crate::project::manifest::ProjectLanguage;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 /// Environment variables build systems initialize compiler and linker flags from.
 pub(super) const FLAG_VARIABLES: [&str; 3] = ["CFLAGS", "CXXFLAGS", "LDFLAGS"];
@@ -55,8 +57,8 @@ pub(crate) struct CompilerDeclarations<'a> {
     pub cxx: Option<(&'static str, &'a str)>,
     /// Environment variable naming a toolchain file.
     pub toolchain_file_variable: Option<&'static str>,
-    /// Whether the options themselves name a toolchain file.
-    pub declares_toolchain_file: bool,
+    /// The toolchain file the options themselves name.
+    pub declared_toolchain_file: Option<&'a str>,
 }
 
 /// The compiler chosen for one language.
@@ -84,9 +86,11 @@ pub(crate) struct ToolchainSelection {
     /// whether each is already fingerprinted as part of `extra_env`.
     search_paths: BTreeMap<&'static str, (Option<OsString>, bool)>,
     /// A toolchain file may choose the compilers itself.
-    toolchain_file: bool,
+    toolchain_file: Option<OsString>,
     toolchain_file_variable: Option<&'static str>,
     ambient: Option<AmbientEnv>,
+    /// The target, when the compilers come from one instead of this machine.
+    target: Option<Arc<TargetToolchain>>,
 }
 
 impl ToolchainSelection {
@@ -107,11 +111,11 @@ impl ToolchainSelection {
             }
         };
         let path_var = lookup("PATH");
-        let toolchain_file = declared.declares_toolchain_file
-            || declared
-                .toolchain_file_variable
-                .and_then(lookup)
-                .is_some_and(|v| !v.is_empty());
+        let toolchain_file = declared
+            .declared_toolchain_file
+            .map(OsString::from)
+            .or_else(|| declared.toolchain_file_variable.and_then(lookup))
+            .filter(|v| !v.is_empty());
 
         let choose = |language: &Language,
                       definition: Option<(&'static str, &str)>,
@@ -124,7 +128,7 @@ impl ToolchainSelection {
                 engine,
                 lookup(language.env_var),
                 path_var.as_deref(),
-                toolchain_file,
+                toolchain_file.is_some(),
             )
         };
         let c = choose(&C, declared.c, config.c_compiler.as_ref(), engine_c)?;
@@ -149,7 +153,46 @@ impl ToolchainSelection {
             toolchain_file,
             toolchain_file_variable: declared.toolchain_file_variable,
             ambient: ambient.cloned(),
+            target: None,
         })
+    }
+
+    /// The selection for a target: its compilers, and nothing from the
+    /// environment.
+    pub(crate) fn for_target(target: Arc<TargetToolchain>) -> Self {
+        let choice = |compiler: &TargetCompiler| CompilerChoice {
+            compiler: Some(SelectedCompiler {
+                path: compiler.path.clone(),
+                args: compiler.args.clone(),
+            }),
+            version: Some(compiler.version_line().to_string()),
+            // Covered by the target's own fingerprint fields.
+            identify: false,
+            // Named by the generated toolchain file.
+            pass: false,
+        };
+        Self {
+            c: choice(&target.c),
+            cxx: choice(&target.cxx),
+            flags: FLAG_VARIABLES.into_iter().map(|key| (key, None)).collect(),
+            search_paths: SEARCH_PATH_VARIABLES
+                .into_iter()
+                .map(|key| (key, (None, false)))
+                .collect(),
+            toolchain_file: None,
+            toolchain_file_variable: None,
+            ambient: None,
+            target: Some(target),
+        }
+    }
+
+    /// Fingerprint inputs of the target for a build of `package`; empty for a
+    /// host build.
+    pub(crate) fn target_fields(&self, package: &str) -> Vec<(&'static str, Vec<u8>)> {
+        self.target
+            .as_ref()
+            .map(|target| target.fingerprint_fields(Some(package)))
+            .unwrap_or_default()
     }
 
     /// The value of a search path variable the build inherits.
@@ -218,6 +261,15 @@ impl ToolchainSelection {
 
     /// Gives `command` the same flag values that were fingerprinted.
     pub(crate) fn apply_environment(&self, command: &mut Command) {
+        if let Some(target) = &self.target {
+            TargetToolchain::scrub_environment(command);
+            // Hides this machine's packages; dependency directories are added
+            // to PKG_CONFIG_PATH afterwards.
+            if target.isolated() {
+                command.env("PKG_CONFIG_LIBDIR", "");
+            }
+            return;
+        }
         fn set(command: &mut Command, key: &str, value: Option<&OsString>) {
             match value {
                 Some(value) => command.env(key, value),
@@ -249,7 +301,7 @@ impl ToolchainSelection {
             choice
                 .compiler
                 .clone()
-                .filter(|_| choice.pass || !self.toolchain_file)
+                .filter(|_| choice.pass || self.toolchain_file.is_none())
         };
         SelectedToolchain {
             c_compiler: used(&self.c),
@@ -286,7 +338,21 @@ impl ToolchainSelection {
 
     /// Whether a toolchain file may choose the compilers.
     pub(crate) fn uses_toolchain_file(&self) -> bool {
-        self.toolchain_file
+        self.toolchain_file.is_some()
+    }
+
+    /// Fingerprint inputs for the contents of the toolchain file in use, a
+    /// relative one being looked up in `source_dir`. Empty without one.
+    pub(crate) fn toolchain_file_fields(&self, source_dir: &Path) -> Vec<(&'static str, Vec<u8>)> {
+        let Some(file) = &self.toolchain_file else {
+            return Vec::new();
+        };
+        let bases: &[&Path] = if source_dir.as_os_str().is_empty() {
+            &[]
+        } else {
+            &[source_dir]
+        };
+        super::toolchain_file::fingerprint_fields(file, bases)
     }
 }
 

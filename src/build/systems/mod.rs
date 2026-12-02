@@ -29,6 +29,10 @@ use std::time::Duration;
 /// installation made from it is replaced instead of reused.
 pub(crate) const REINSTALL_MARKER: &str = "reinstall-required";
 
+/// Left in a package build root: the digest of the compiler and environment
+/// inputs, which the installation made from it records.
+pub(crate) const ENVIRONMENT_DIGEST_FILE: &str = "environment.digest";
+
 /// The build system a package declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuildSystemKind {
@@ -82,14 +86,24 @@ impl PackageBuildSystem<'_> {
         dependencies: &BuildDependencies,
     ) -> BuildFingerprint {
         match self {
-            Self::Cmake(_) => BuildFingerprint::compute_with_inputs(
-                &request.package_id,
-                &request.source_checksum,
-                toolchain,
-                &request.configuration,
-                &selection.fingerprint_fields(),
-                &dependencies.fingerprint_fields(),
-            ),
+            Self::Cmake(_) => {
+                let mut extra = selection.toolchain_file_fields(&request.source_dir);
+                extra.extend(selection.target_fields(request.package_id.name().as_str()));
+                let mut environment = selection.fingerprint_fields();
+                environment.extend(
+                    extra
+                        .iter()
+                        .map(|(label, value)| (*label, value.as_slice())),
+                );
+                BuildFingerprint::compute_with_inputs(
+                    &request.package_id,
+                    &request.source_checksum,
+                    toolchain,
+                    &request.configuration,
+                    &environment,
+                    &dependencies.fingerprint_fields(),
+                )
+            }
             Self::Meson(_) => BuildFingerprint::compute_meson(
                 &request.package_id,
                 &request.source_checksum,

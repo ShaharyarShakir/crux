@@ -1,6 +1,7 @@
 //! Build toolchain detection and environment inspection.
 
 use super::selection::select_compiler;
+use super::target::TargetToolchain;
 use crate::project::manifest::{
     ProjectLanguage, default_standard_for_language, is_valid_c_standard, is_valid_cpp_standard,
     normalize_standard,
@@ -629,6 +630,23 @@ pub(crate) fn detect_application_toolchain(
 ) -> Result<ProjectToolchain, ToolchainError> {
     let (compiler, args) = detect_selected_compiler(language)?;
     project_toolchain(language, requested_standard, compiler, &args)
+}
+
+/// [`detect_project_toolchain`] with the compiler of a target.
+pub(crate) fn detect_target_toolchain(
+    language: ProjectLanguage,
+    requested_standard: Option<&str>,
+    target: &TargetToolchain,
+) -> Result<ProjectToolchain, ToolchainError> {
+    let selected = target.compiler(language);
+    let mut compiler = inspect_compiler_with_args(&selected.path, &selected.args, language)?;
+    compiler.target_triple = selected.machine.clone();
+    project_toolchain(
+        language,
+        requested_standard,
+        compiler,
+        &target.compile_arguments(language),
+    )
 }
 
 fn project_toolchain(

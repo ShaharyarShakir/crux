@@ -6,6 +6,7 @@
 use super::{BuildStep, StepExitCodes, extract_log_tail, failure_text, run_step};
 use crate::build::metadata::{BuildConfiguration, BuildProfile, SelectedCompiler};
 use crate::build::selection::{AmbientEnv, CompilerDeclarations, ToolchainSelection};
+use crate::build::target::TargetToolchain;
 use crate::build::toolchain::ToolchainInfo;
 use crate::build::{BuildError, BuildResult};
 use crate::install::{InstallError, promote_unwrapped_prefix};
@@ -15,6 +16,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 /// Oldest releases the adapter has been exercised with.
 const MINIMUM_MESON: (u32, u32) = (1, 10);
@@ -37,6 +39,8 @@ pub(crate) struct Meson {
     pub bin: PathBuf,
     pub c_compiler: Option<PathBuf>,
     pub cxx_compiler: Option<PathBuf>,
+    /// Set when building for a `[target.<name>]`, which is not supported yet.
+    pub target: Option<Arc<TargetToolchain>>,
 }
 
 impl Default for Meson {
@@ -45,6 +49,7 @@ impl Default for Meson {
             bin: PathBuf::from("meson"),
             c_compiler: None,
             cxx_compiler: None,
+            target: None,
         }
     }
 }
@@ -65,6 +70,13 @@ impl Meson {
         config: &BuildConfiguration,
         ambient: Option<&AmbientEnv>,
     ) -> Result<(ToolchainInfo, ToolchainSelection), BuildError> {
+        if let Some(target) = &self.target {
+            return Err(BuildError::InvalidConfiguration(format!(
+                "Meson packages cannot be built for a named target yet (target '{}'); only CMake \
+                 packages can",
+                target.config.name
+            )));
+        }
         if !config.cmake_args.is_empty() {
             return Err(BuildError::InvalidConfiguration(
                 "'cmake_args' cannot be used with the Meson build system".to_string(),
@@ -82,7 +94,7 @@ impl Meson {
                 c: None,
                 cxx: None,
                 toolchain_file_variable: None,
-                declares_toolchain_file: false,
+                declared_toolchain_file: None,
             },
         )?;
         let toolchain = ToolchainInfo {
