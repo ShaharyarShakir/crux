@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(tinydep C)
+add_library(tinydep STATIC src/value.c)
+target_include_directories(tinydep PUBLIC include)
+install(TARGETS tinydep ARCHIVE DESTINATION lib)
+install(DIRECTORY include/ DESTINATION include)
