@@ -142,6 +142,33 @@ pub fn select_pc_module_name(
     None
 }
 
+/// What pkg-config may see besides the directories it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PkgConfigScope {
+    /// The environment and this machine's default directories.
+    Host,
+    /// A target build: nothing from the environment, and with `isolated`, none
+    /// of this machine's packages.
+    Target { isolated: bool },
+}
+
+impl PkgConfigScope {
+    fn apply(self, command: &mut Command) {
+        if let Self::Target { isolated } = self {
+            for key in [
+                "PKG_CONFIG_PATH",
+                "PKG_CONFIG_LIBDIR",
+                "PKG_CONFIG_SYSROOT_DIR",
+            ] {
+                command.env_remove(key);
+            }
+            if isolated {
+                command.env("PKG_CONFIG_LIBDIR", "");
+            }
+        }
+    }
+}
+
 /// Queries pkg-config metadata for a package module, using the real `pkg-config` tool
 /// when available, and falling back to a pure-Rust `.pc` file parser.
 pub fn query_pkg_config_metadata(
@@ -149,9 +176,12 @@ pub fn query_pkg_config_metadata(
     pkg_config_path: Option<&OsStr>,
     install_dir: &Path,
     pc_file_rel: Option<&Path>,
+    scope: PkgConfigScope,
 ) -> Option<PkgConfigMetadata> {
     // 1. Try invoking the real pkg-config executable
-    if let Some(meta) = query_pkg_config_executable(module_name, pkg_config_path, install_dir) {
+    if let Some(meta) =
+        query_pkg_config_executable(module_name, pkg_config_path, install_dir, scope)
+    {
         return Some(meta);
     }
     // 2. Fallback: parse the .pc file directly
@@ -173,8 +203,10 @@ fn query_pkg_config_executable(
     module_name: &str,
     pkg_config_path: Option<&OsStr>,
     install_dir: &Path,
+    scope: PkgConfigScope,
 ) -> Option<PkgConfigMetadata> {
     let mut cflags_cmd = Command::new("pkg-config");
+    scope.apply(&mut cflags_cmd);
     // A Crux dependency is relocated, so prefix must be derived from where its
     // .pc file actually lives instead of the configure-time prefix baked into it.
     cflags_cmd
@@ -190,6 +222,7 @@ fn query_pkg_config_executable(
     }
 
     let mut libs_cmd = Command::new("pkg-config");
+    scope.apply(&mut libs_cmd);
     libs_cmd
         .arg("--define-prefix")
         .arg("--libs")

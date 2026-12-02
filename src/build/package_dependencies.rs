@@ -14,7 +14,7 @@ use super::metadata::BuildProfile;
 use super::pc_relocation::{pin_pcfiledir, relocate};
 use super::selection::{SEARCH_PATH_VARIABLES, ToolchainSelection};
 use crate::install::InstalledFile;
-use crate::integrate::validation::validate_package_installation;
+use crate::integrate::validation::validate_installation_in;
 use crate::lock::LockedPackage;
 use crate::package::PackageId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,20 +70,20 @@ fn locked_closure(
 impl BuildDependencies {
     /// The installed dependencies of `root` according to the locked `packages`.
     pub(crate) fn for_locked(
-        project_dir: &Path,
+        state_dir: &Path,
         packages: &[LockedPackage],
         root: &LockedPackage,
         profile: BuildProfile,
     ) -> Result<Self, BuildError> {
         let closure = locked_closure(packages, root, profile)?;
-        Self::resolve(project_dir, &closure, profile)
+        Self::resolve(state_dir, &closure, profile)
     }
 
     /// Reads the current installation of every package in `closure`, which must
     /// hold the direct and transitive dependencies. Fails when any of them has
     /// no usable installation for `profile`.
     pub(crate) fn resolve<'a>(
-        project_dir: &Path,
+        state_dir: &Path,
         closure: impl IntoIterator<Item = &'a PackageId>,
         profile: BuildProfile,
     ) -> Result<Self, BuildError> {
@@ -91,7 +91,7 @@ impl BuildDependencies {
         for id in closure {
             let name = id.name().as_str();
             let version = id.version().to_string();
-            let installation = validate_package_installation(project_dir, name, &version, profile)
+            let installation = validate_installation_in(state_dir, name, &version, profile)
                 .map_err(|err| BuildError::MissingDependency {
                     name: name.to_string(),
                     version: version.clone(),
@@ -171,6 +171,15 @@ impl BuildDependencies {
             .collect()
     }
 
+    /// The prefixes a build finds its dependencies in, relocated copies first.
+    pub(crate) fn prefixes(&self) -> impl Iterator<Item = &Path> {
+        self.0
+            .values()
+            .filter_map(|d| d.relocated_prefix.as_ref())
+            .chain(self.0.values().map(|d| &d.prefix))
+            .map(PathBuf::as_path)
+    }
+
     /// Directories holding CMake modules, in dependency name order.
     pub(crate) fn module_dirs(&self) -> impl Iterator<Item = &Path> {
         self.0
@@ -221,21 +230,16 @@ impl BuildDependencies {
         command: &mut Command,
         selection: &ToolchainSelection,
     ) -> Result<(), BuildError> {
-        let prefixes = self
-            .0
-            .values()
-            .filter_map(|d| d.relocated_prefix.as_ref())
-            .chain(self.0.values().map(|d| &d.prefix))
-            .collect::<Vec<_>>();
+        let prefixes = self.prefixes().collect::<Vec<_>>();
         let pkg_config = self
             .0
             .values()
             .flat_map(|d| &d.pkg_config_dirs)
             .collect::<Vec<_>>();
-        for (key, ours) in SEARCH_PATH_VARIABLES
-            .into_iter()
-            .zip([prefixes, pkg_config])
-        {
+        for (key, ours) in SEARCH_PATH_VARIABLES.into_iter().zip([
+            prefixes,
+            pkg_config.into_iter().map(PathBuf::as_path).collect(),
+        ]) {
             if ours.is_empty() {
                 continue;
             }

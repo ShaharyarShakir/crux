@@ -134,6 +134,15 @@ pub fn escape_cmake_path(value: &str) -> String {
 
 /// Generates the canonical internal CMakeLists.txt content for an application.
 pub fn generate_app_cmakelists(config: &AppCMakeConfig<'_>) -> Result<String, BuildError> {
+    generate_below_root(config, "../../..")
+}
+
+/// [`generate_app_cmakelists`] for a generated directory from which `to_root`
+/// leads to the project root.
+pub(crate) fn generate_below_root(
+    config: &AppCMakeConfig<'_>,
+    to_root: &str,
+) -> Result<String, BuildError> {
     let cmake_lang = match config.language {
         ProjectLanguage::C => "C",
         ProjectLanguage::Cpp => "CXX",
@@ -170,10 +179,10 @@ pub fn generate_app_cmakelists(config: &AppCMakeConfig<'_>) -> Result<String, Bu
         escape_cmake_path(config.project_version)
     ));
 
-    out.push_str(
-        "# Resolve the Crux project root relative to .crux/build/generated.\n\
-         get_filename_component(CRUX_PROJECT_ROOT \"${CMAKE_CURRENT_SOURCE_DIR}/../../..\" ABSOLUTE)\n\n",
-    );
+    out.push_str(&format!(
+        "# Resolve the Crux project root relative to the generated directory.\n\
+         get_filename_component(CRUX_PROJECT_ROOT \"${{CMAKE_CURRENT_SOURCE_DIR}}/{to_root}\" ABSOLUTE)\n\n",
+    ));
     out.push_str(&format!("set(CMAKE_{cmake_lang}_STANDARD {cmake_std})\n"));
     out.push_str(&format!("set(CMAKE_{cmake_lang}_STANDARD_REQUIRED ON)\n"));
     out.push_str(&format!("set(CMAKE_{cmake_lang}_EXTENSIONS OFF)\n\n"));
