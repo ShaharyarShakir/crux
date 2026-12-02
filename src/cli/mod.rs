@@ -311,6 +311,13 @@ where
             .with_unicode(unicode),
     );
     let global_verbose = globals.verbosity >= crate::ui::Verbosity::Verbose;
+    let (target, effective_args) = match commands::target::take_target_option(effective_args) {
+        Ok(taken) => taken,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            return Err(err);
+        }
+    };
 
     let result = match parse_args(&effective_args).map(|action| match action {
         // The long-standing per-command `-v` of `build`/`run` and the global
@@ -439,12 +446,13 @@ where
             verbose,
         }) => {
             let current_dir = std::env::current_dir()?;
-            run_build(
+            commands::build::run_build_for(
                 &current_dir,
                 package.as_deref(),
                 profile,
                 force,
                 verbose,
+                target.as_deref(),
                 &mut stdout,
                 &mut stderr,
             )
@@ -455,7 +463,13 @@ where
         }
         Ok(Action::Run(run_args)) => {
             let current_dir = std::env::current_dir()?;
-            run_run(&current_dir, &run_args, &mut stdout, &mut stderr)
+            commands::run::run_run_for(
+                &current_dir,
+                &run_args,
+                target.as_deref(),
+                &mut stdout,
+                &mut stderr,
+            )
         }
         Ok(Action::InstallHelp) => {
             stdout.write_all(INSTALL_HELP_MESSAGE.as_bytes())?;
@@ -468,12 +482,13 @@ where
             locked,
         }) => {
             let current_dir = std::env::current_dir()?;
-            run_install(
+            commands::install::run_install_for(
                 &current_dir,
                 package.as_deref(),
                 profile,
                 force,
                 locked,
+                target.as_deref(),
                 &mut stdout,
                 &mut stderr,
             )
@@ -493,12 +508,13 @@ where
             locked,
         }) => {
             let current_dir = std::env::current_dir()?;
-            run_integrate_cmake(
+            commands::integrate::run_integrate_cmake_for(
                 &current_dir,
                 package.as_deref(),
                 profile,
                 output.as_deref(),
                 locked,
+                target.as_deref(),
                 &mut stdout,
                 &mut stderr,
             )

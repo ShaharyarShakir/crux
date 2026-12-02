@@ -2,11 +2,12 @@
 
 use crate::build::BuildProfile;
 use crate::cli::CliError;
+use crate::cli::commands::target::declared_target;
 use crate::cli::commands::warn_if_not_recorded;
 use crate::cli::load_active_catalog;
+use crate::integrate::validation::validate_installation_in;
 use crate::integrate::{
     CMakeIntegrationGenerator, IntegrationError, collect_transitive_dependencies,
-    validate_package_installation,
 };
 use crate::package::PackageName;
 use crate::project::manifest::MANIFEST_FILENAME;
@@ -25,6 +26,38 @@ pub fn run_integrate_cmake<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
+    run_integrate_cmake_for(
+        project_dir,
+        package_spec,
+        profile,
+        output,
+        locked,
+        None,
+        stdout,
+        stderr,
+    )
+}
+
+/// [`run_integrate_cmake`] for the manifest target `target`, when one is named.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
+    project_dir: &Path,
+    package_spec: Option<&str>,
+    profile: BuildProfile,
+    output: Option<&Path>,
+    locked: bool,
+    target: Option<&str>,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> Result<(), CliError> {
+    // Only the name matters here: no compiler is run.
+    if let Some(name) = target {
+        declared_target(project_dir, name, stderr)?;
+    }
+    let mut state_root = project_dir.join(".crux");
+    if let Some(name) = target {
+        state_root = state_root.join("targets").join(name);
+    }
     let manifest_path = project_dir.join(MANIFEST_FILENAME);
     let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
 
@@ -126,8 +159,8 @@ pub fn run_integrate_cmake<W: Write, E: Write>(
 
     let mut validated = Vec::new();
     for pkg in &target_packages {
-        match validate_package_installation(
-            project_dir,
+        match validate_installation_in(
+            &state_root,
             pkg.name.as_str(),
             &pkg.version.to_string(),
             profile,
@@ -145,6 +178,9 @@ pub fn run_integrate_cmake<W: Write, E: Write>(
     }
 
     let mut generator = CMakeIntegrationGenerator::new(project_dir).with_profile(profile);
+    if let Some(name) = target {
+        generator = generator.with_target(name);
+    }
     if let Some(path) = output {
         generator = generator.with_output_path(path);
     }

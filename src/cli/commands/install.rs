@@ -1,9 +1,11 @@
 //! Implementation of the `crux install` command.
 
 use crate::build::package_dependencies::BuildDependencies;
+use crate::build::target::state_dir;
 use crate::build::{BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::commands::build::sort_packages_topologically;
+use crate::cli::commands::target::{SelectedTarget, check_package_overrides, select_target};
 use crate::cli::commands::{
     DefinitionClosure, build_configuration_for, dependency_failure, missing_definition_error,
     require_supported_build_system, warn_legacy_locked_checksum,
@@ -40,6 +42,33 @@ pub fn run_install<W1: Write, W2: Write>(
         force,
         locked,
         None,
+        &None,
+        stdout,
+        stderr,
+    )
+}
+
+/// [`run_install`] for the manifest target `target`, when one is named.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_install_for<W1: Write, W2: Write>(
+    project_dir: &Path,
+    package_spec: Option<&str>,
+    profile: BuildProfile,
+    force: bool,
+    locked: bool,
+    target: Option<&str>,
+    stdout: W1,
+    mut stderr: W2,
+) -> Result<(), CliError> {
+    let target = select_target(project_dir, target, &mut stderr)?;
+    run_install_selected(
+        project_dir,
+        package_spec,
+        profile,
+        force,
+        locked,
+        None,
+        &target,
         stdout,
         stderr,
     )
@@ -48,6 +77,8 @@ pub fn run_install<W1: Write, W2: Write>(
 /// What installing one package requested by name or needed by one requires.
 pub(crate) struct PackageInstaller<'a> {
     pub project_dir: &'a Path,
+    /// Where installations live: `.crux`, or a target's own directory.
+    pub state_dir: &'a Path,
     pub catalog: &'a ActiveCatalog,
     pub acquirer: &'a SourceAcquirer,
     pub reporter: &'a AcquisitionReporter,
@@ -76,12 +107,9 @@ impl PackageInstaller<'_> {
 
         let build_system = require_supported_build_system(def, id, stderr)?;
 
-        let dependencies = BuildDependencies::resolve(
-            self.project_dir,
-            &closure.dependencies_of(id)?,
-            self.profile,
-        )
-        .map_err(|err| dependency_failure(stderr, err, id))?;
+        let dependencies =
+            BuildDependencies::resolve(self.state_dir, &closure.dependencies_of(id)?, self.profile)
+                .map_err(|err| dependency_failure(stderr, err, id))?;
 
         let acquired = match locked {
             Some(locked) => self
@@ -161,6 +189,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
     force: bool,
     locked: bool,
     only: Option<&BTreeSet<PackageName>>,
+    target: &SelectedTarget,
     mut stdout: W1,
     mut stderr: W2,
 ) -> Result<(), CliError> {
@@ -197,9 +226,10 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
         }
     }
 
-    let builds_root = project_dir.join(".crux").join("builds");
-    let install_root = project_dir.join(".crux").join("installed");
-    let staging_root = project_dir.join(".crux").join("staging");
+    let state_root = state_dir(project_dir, target.as_deref());
+    let builds_root = state_root.join("builds");
+    let install_root = state_root.join("installed");
+    let staging_root = state_root.join("staging");
 
     let config = match load_config(Some(project_dir)) {
         Ok(cfg) => cfg,
@@ -213,7 +243,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
     let reporter = crate::cli::report::AcquisitionReporter::new();
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
-    let build_engine = CMakeBuildEngine::new(&builds_root);
+    let build_engine = CMakeBuildEngine::new(&builds_root).with_target(target.clone());
     let install_engine = CMakeInstallEngine::new(&install_root, &staging_root);
 
     if let Some(spec) = package_spec {
@@ -301,6 +331,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
 
         let installer = PackageInstaller {
             project_dir,
+            state_dir: &state_root,
             catalog: &catalog,
             acquirer: &acquirer,
             reporter: &reporter,
@@ -382,6 +413,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
             err
         })?;
 
+        check_package_overrides(target, &lockfile, &mut stderr)?;
         if lockfile.packages.is_empty() {
             writeln!(stdout, "No dependencies to install in lockfile.")?;
             return Ok(());
@@ -412,7 +444,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
 
             // Installed earlier in this loop, or already current on disk.
             let dependencies =
-                BuildDependencies::for_locked(project_dir, &lockfile.packages, locked_pkg, profile)
+                BuildDependencies::for_locked(&state_root, &lockfile.packages, locked_pkg, profile)
                     .map_err(|err| dependency_failure(&mut stderr, err, &id))?;
 
             let acquired =
