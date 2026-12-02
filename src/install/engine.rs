@@ -12,7 +12,9 @@ use super::metadata::{
 use crate::build::package_dependencies::BuildDependencies;
 use crate::build::systems::cmake::CMake;
 use crate::build::systems::meson::Meson;
-use crate::build::systems::{BuildSystemKind, PackageBuildSystem, REINSTALL_MARKER};
+use crate::build::systems::{
+    BuildSystemKind, ENVIRONMENT_DIGEST_FILE, PackageBuildSystem, REINSTALL_MARKER,
+};
 use crate::build::{BuildFingerprint, BuildResult};
 use crate::core::paths::normalize_path;
 use crate::lock::Checksum;
@@ -138,6 +140,11 @@ impl CMakeInstallEngine {
             fingerprint: build.fingerprint.clone(),
             source_checksum: request.source_checksum.as_ref().map(ToString::to_string),
             dependencies: dependencies.record(),
+            environment_digest: fs::read_to_string(
+                build.metadata_path.with_file_name(ENVIRONMENT_DIGEST_FILE),
+            )
+            .ok()
+            .map(|digest| digest.trim().to_string()),
         };
         write_current_record(version_dir, &record).map_err(InstallError::Io)
     }

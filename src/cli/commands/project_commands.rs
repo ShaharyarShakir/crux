@@ -1,4 +1,4 @@
-//! Running `[build] post_build` and `[run] command`.
+//! Running `[build] post_build` and `[run] command`, or a target's own.
 //!
 //! These are arbitrary programs chosen by the project. They are started from an
 //! argument array without a shell, and each one is printed to stderr first, even
@@ -31,20 +31,23 @@ pub(crate) fn load_commands<E: Write>(
 struct Values<'a> {
     artifact: &'a Path,
     model: &'a AppBuildModel,
+    /// The `--target` name; `{target}` is left as written without one.
+    target: Option<&'a str>,
 }
 
 impl Values<'_> {
     /// Replaces the placeholders in one argument. The result stays one
     /// argument, and other braces are kept as written.
     fn expand(&self, argument: &str) -> OsString {
-        expand(
-            argument,
-            &[
-                ("{artifact}", self.artifact.as_os_str()),
-                ("{out_dir}", self.model.layout.profile_dir.as_os_str()),
-                ("{profile}", OsStr::new(self.model.profile.as_str())),
-            ],
-        )
+        let mut values = vec![
+            ("{artifact}", self.artifact.as_os_str()),
+            ("{out_dir}", self.model.layout.profile_dir.as_os_str()),
+            ("{profile}", OsStr::new(self.model.profile.as_str())),
+        ];
+        if let Some(target) = self.target {
+            values.push(("{target}", OsStr::new(target)));
+        }
+        expand(argument, &values)
     }
 
     /// The command to start in the project root.
@@ -65,6 +68,9 @@ impl Values<'_> {
             .env("CRUX_OUT_DIR", &self.model.layout.profile_dir)
             .env("CRUX_PROFILE", self.model.profile.as_str())
             .env("CRUX_PROJECT_DIR", &self.model.project_root);
+        if let Some(target) = self.target {
+            command.env("CRUX_TARGET", target);
+        }
         command
     }
 }
@@ -120,10 +126,15 @@ pub(crate) fn run_post_build<W: Write, E: Write>(
     commands: &ProjectCommands,
     model: &AppBuildModel,
     artifact: &Path,
+    target: Option<&str>,
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
-    let values = Values { artifact, model };
+    let values = Values {
+        artifact,
+        model,
+        target,
+    };
     for argv in &commands.post_build {
         let mut command = values.command(argv);
         let (status, display) = execute(&mut command, "post-build", stdout, stderr)?;
@@ -147,10 +158,16 @@ pub(crate) fn run_custom<W: Write, E: Write>(
     extra: &[String],
     model: &AppBuildModel,
     artifact: &Path,
+    target: Option<&str>,
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
-    let mut command = Values { artifact, model }.command(argv);
+    let values = Values {
+        artifact,
+        model,
+        target,
+    };
+    let mut command = values.command(argv);
     command.args(extra);
     add_runtime_directories(&mut command, &model.dependencies.runtime_directories())
         .map_err(|err| CliError::General(err.to_string()))?;
