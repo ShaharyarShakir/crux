@@ -2,6 +2,7 @@
 
 use super::build_settings::{BuildSettings, BuildSettingsError, RawBuildSettings};
 use super::commands::{ProjectCommands, RawRunSettings};
+use super::targets::{RawTarget, TargetConfig};
 pub use crate::package::{
     Dependency, DependencyError, NameValidationError, PackageId, PackageIdError, PackageMetadata,
     PackageName, validate_package_name,
@@ -286,6 +287,8 @@ struct RawManifest {
     build: Option<RawBuildSettings>,
     #[serde(default)]
     run: Option<RawRunSettings>,
+    #[serde(default)]
+    target: Option<BTreeMap<String, RawTarget>>,
 }
 
 fn invalid_source(name: &str, error: impl Into<String>) -> ManifestValidationError {
@@ -642,7 +645,7 @@ impl Manifest {
 
     /// Parses a manifest from a TOML string and verifies its semantic validity.
     pub fn from_toml_str(content: &str) -> Result<Self, ManifestError> {
-        parse_manifest(content).map(|(manifest, _)| manifest)
+        parse_manifest(content).map(|parsed| parsed.manifest)
     }
 
     /// Reads and parses a manifest file from disk.
@@ -700,8 +703,15 @@ impl Manifest {
     }
 }
 
-/// Parses `crux.toml` into the manifest and the settings it does not carry.
-fn parse_manifest(content: &str) -> Result<(Manifest, ProjectCommands), ManifestError> {
+/// A parsed `crux.toml`: the manifest and the settings it does not carry.
+struct ParsedManifest {
+    manifest: Manifest,
+    commands: ProjectCommands,
+    targets: BTreeMap<String, TargetConfig>,
+}
+
+/// Parses and validates `crux.toml`.
+fn parse_manifest(content: &str) -> Result<ParsedManifest, ManifestError> {
     let raw: RawManifest = toml::from_str(content).map_err(ManifestError::Toml)?;
 
     let (raw_pkg, is_project) = match (raw.project, raw.package) {
@@ -790,14 +800,46 @@ fn parse_manifest(content: &str) -> Result<(Manifest, ProjectCommands), Manifest
     let commands = ProjectCommands::new(linker_script, post_build.unwrap_or_default(), raw.run)
         .map_err(|error| ManifestError::Toml(serde::de::Error::custom(error)))?;
 
-    Ok((manifest, commands))
+    if raw.target.is_some() && !is_project {
+        return Err(ManifestError::Toml(serde::de::Error::custom(
+            "[target.<name>] tables are only supported in [project] manifests",
+        )));
+    }
+    let targets = raw
+        .target
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, table)| Ok((name.clone(), TargetConfig::from_raw(&name, table)?)))
+        .collect::<Result<BTreeMap<_, _>, String>>()
+        .map_err(|error| ManifestError::Toml(serde::de::Error::custom(error)))?;
+
+    Ok(ParsedManifest {
+        manifest,
+        commands,
+        targets,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn load_targets_from_str(
+    content: &str,
+) -> Result<BTreeMap<String, TargetConfig>, ManifestError> {
+    parse_manifest(content).map(|parsed| parsed.targets)
+}
+
+/// The targets declared by the project in `project_dir`.
+pub(crate) fn load_targets(
+    project_dir: &Path,
+) -> Result<BTreeMap<String, TargetConfig>, ManifestError> {
+    let content = fs::read_to_string(project_dir.join(MANIFEST_FILENAME))?;
+    parse_manifest(&content).map(|parsed| parsed.targets)
 }
 
 /// The command settings of the project in `project_dir`; none when there is no
 /// manifest, as in the scratch workspace of an ad-hoc run.
 pub(crate) fn load_project_commands(project_dir: &Path) -> Result<ProjectCommands, ManifestError> {
     match fs::read_to_string(project_dir.join(MANIFEST_FILENAME)) {
-        Ok(content) => parse_manifest(&content).map(|(_, commands)| commands),
+        Ok(content) => parse_manifest(&content).map(|parsed| parsed.commands),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ProjectCommands::default()),
         Err(err) => Err(ManifestError::Io(err)),
     }

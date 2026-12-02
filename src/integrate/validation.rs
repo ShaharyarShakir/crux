@@ -37,6 +37,22 @@ pub fn validate_package_installation(
     package_version: &str,
     profile: BuildProfile,
 ) -> Result<ValidatedPackageInstallation, IntegrationError> {
+    validate_installation_in(
+        &project_root.join(".crux"),
+        package_name,
+        package_version,
+        profile,
+    )
+}
+
+/// [`validate_package_installation`] against a project's state directory, which
+/// is separate for each target.
+pub(crate) fn validate_installation_in(
+    state_dir: &Path,
+    package_name: &str,
+    package_version: &str,
+    profile: BuildProfile,
+) -> Result<ValidatedPackageInstallation, IntegrationError> {
     let pkg_name = PackageName::new(package_name).map_err(|e| {
         IntegrationError::InvalidPath(format!("invalid package name '{package_name}': {e}"))
     })?;
@@ -45,7 +61,7 @@ pub fn validate_package_installation(
         IntegrationError::InvalidPath(format!("invalid package version '{package_version}': {e}"))
     })?;
 
-    let install_root = project_root.join(".crux").join("installed");
+    let install_root = state_dir.join("installed");
     let pkg_version_dir = install_root
         .join(pkg_name.as_str())
         .join(version.to_string());
@@ -143,6 +159,7 @@ pub(crate) fn adopt_current_installation(
             fingerprint: installation.fingerprint.clone(),
             source_checksum: None,
             dependencies: BTreeMap::new(),
+            environment_digest: None,
         },
     )
 }

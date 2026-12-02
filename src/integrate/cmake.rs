@@ -61,6 +61,17 @@ pub fn generate_cmake_dependencies(
     _project_root: &Path,
     packages: &[ValidatedPackageInstallation],
 ) -> Result<String, IntegrationError> {
+    generate_for_state_dir(packages, ".crux")
+}
+
+/// [`generate_cmake_dependencies`] for the state directory `state`, relative to
+/// the project root. The file is written to `<state>/cmake/`.
+fn generate_for_state_dir(
+    packages: &[ValidatedPackageInstallation],
+    state: &str,
+) -> Result<String, IntegrationError> {
+    // From `<state>/cmake` back to the project root.
+    let to_root = vec![".."; state.split('/').count() + 1].join("/");
     let mut out = String::new();
 
     out.push_str(
@@ -68,7 +79,7 @@ pub fn generate_cmake_dependencies(
     );
     out.push_str("# Generated automatically by Crux. DO NOT EDIT MANUALLY.\n");
     out.push_str("# Subsystem: Crux CMake Consumer Integration\n");
-    out.push_str("# Target: .crux/cmake/CruxDependencies.cmake\n");
+    out.push_str(&format!("# Target: {state}/cmake/CruxDependencies.cmake\n"));
     out.push_str(
         "# =============================================================================\n\n",
     );
@@ -82,7 +93,9 @@ pub fn generate_cmake_dependencies(
     out.push_str("set(_CRUX_DEPENDENCIES_INCLUDED TRUE)\n\n");
 
     out.push_str("# Determine the Crux project root directory relative to this file\n");
-    out.push_str("get_filename_component(_CRUX_PROJECT_DIR \"${CMAKE_CURRENT_LIST_DIR}/../..\" ABSOLUTE)\n\n");
+    out.push_str(&format!(
+        "get_filename_component(_CRUX_PROJECT_DIR \"${{CMAKE_CURRENT_LIST_DIR}}/{to_root}\" ABSOLUTE)\n\n"
+    ));
 
     if packages.is_empty() {
         out.push_str("# Note: No Crux dependencies are currently configured or installed.\n");
@@ -101,7 +114,7 @@ pub fn generate_cmake_dependencies(
         let prefix_var = format!("_CRUX_{safe_ident}_PREFIX");
 
         let rel_path = format!(
-            ".crux/installed/{}/{}/{}",
+            "{state}/installed/{}/{}/{}",
             pkg_name,
             pkg_version,
             pkg.fingerprint.hex_digest()
@@ -238,6 +251,8 @@ pub struct CMakeIntegrationGenerator {
     project_root: PathBuf,
     profile: BuildProfile,
     output_path: PathBuf,
+    /// The state directory holding the installations, relative to the root.
+    state: String,
 }
 
 impl CMakeIntegrationGenerator {
@@ -252,7 +267,20 @@ impl CMakeIntegrationGenerator {
             project_root: root,
             profile: BuildProfile::Release,
             output_path,
+            state: ".crux".to_string(),
         }
+    }
+
+    /// Integrates the installations of a target, by default into its own
+    /// directory.
+    pub(crate) fn with_target(mut self, name: &str) -> Self {
+        self.state = format!(".crux/targets/{name}");
+        self.output_path = self
+            .project_root
+            .join(&self.state)
+            .join("cmake")
+            .join("CruxDependencies.cmake");
+        self
     }
 
     /// Sets the target build profile.
@@ -287,7 +315,7 @@ impl CMakeIntegrationGenerator {
         &self,
         packages: &[ValidatedPackageInstallation],
     ) -> Result<IntegrationResult, IntegrationError> {
-        let content = generate_cmake_dependencies(&self.project_root, packages)?;
+        let content = generate_for_state_dir(packages, &self.state)?;
         write_cmake_dependencies_atomically(&self.output_path, &content)?;
         Ok(IntegrationResult {
             integrated_packages: packages.to_vec(),
