@@ -18,9 +18,10 @@
 //!   generated build tree records a usable RPATH.
 
 use super::BuildError;
+use super::pkg_config::PkgConfigScope;
 use crate::dependency::Dependency;
 use crate::install::{InstalledFile, InstalledFileType};
-use crate::integrate::validation::{ValidatedPackageInstallation, validate_package_installation};
+use crate::integrate::validation::{ValidatedPackageInstallation, validate_installation_in};
 use crate::package::PackageName;
 use crate::resolution::lockfile::Lockfile;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,6 +148,23 @@ pub fn plan_app_dependencies(
     direct: &[Dependency],
     profile: super::metadata::BuildProfile,
 ) -> Result<AppDependencyPlan, BuildError> {
+    plan_dependencies_in(
+        &project_root.join(".crux"),
+        lockfile,
+        direct,
+        profile,
+        PkgConfigScope::Host,
+    )
+}
+
+/// [`plan_app_dependencies`] against a project's state directory.
+pub(crate) fn plan_dependencies_in(
+    state_dir: &Path,
+    lockfile: &Lockfile,
+    direct: &[Dependency],
+    profile: super::metadata::BuildProfile,
+    scope: PkgConfigScope,
+) -> Result<AppDependencyPlan, BuildError> {
     if direct.is_empty() {
         return Ok(AppDependencyPlan::default());
     }
@@ -188,8 +206,8 @@ pub fn plan_app_dependencies(
             .get(name.as_str())
             .expect("locked package presence validated above");
 
-        let validated = validate_package_installation(
-            project_root,
+        let validated = validate_installation_in(
+            state_dir,
             locked.name.as_str(),
             &locked.version.to_string(),
             profile,
@@ -216,11 +234,20 @@ pub fn plan_app_dependencies(
         ));
     }
     let pkg_config_dirs_vec: Vec<PathBuf> = all_pkg_config_dirs.into_iter().collect();
-    let pkg_config_path = crate::build::pkg_config::build_pkg_config_path(&pkg_config_dirs_vec);
+    let pkg_config_path = match scope {
+        PkgConfigScope::Host => {
+            crate::build::pkg_config::build_pkg_config_path(&pkg_config_dirs_vec)
+        }
+        PkgConfigScope::Target { .. } => std::env::join_paths(&pkg_config_dirs_vec).ok(),
+    };
 
     let mut dependencies = Vec::with_capacity(validated_packages.len());
     for validated in validated_packages {
-        dependencies.push(build_link_entry(validated, pkg_config_path.as_deref())?);
+        dependencies.push(build_link_entry(
+            validated,
+            pkg_config_path.as_deref(),
+            scope,
+        )?);
     }
 
     Ok(AppDependencyPlan { dependencies })
@@ -256,6 +283,7 @@ fn link_order<'a>(
 fn build_link_entry(
     validated: ValidatedPackageInstallation,
     pkg_config_path: Option<&std::ffi::OsStr>,
+    scope: PkgConfigScope,
 ) -> Result<AppDependency, BuildError> {
     let install_dir = validated.install_dir.clone();
     let files = &validated.metadata.installed_files;
@@ -284,6 +312,7 @@ fn build_link_entry(
             pkg_config_path,
             &install_dir,
             Some(&pc_rel_path),
+            scope,
         ) {
             for warning in &pkg_meta.warnings {
                 let diagnostic = match warning {

@@ -244,7 +244,16 @@ The `[build]` table in `crux.toml` is user-authored configuration for the applic
 
 ---
 
-## 10. Reporting Security Issues
+## 10. Compilation Targets (`[target.<name>]`)
+
+- **Manifest-chosen programs.** `c`, `cxx`, `ar` and `ranlib` name programs that `crux build`, `run` and `install` execute when that target is selected, with your privileges. As with `post_build`, only select a target of a `crux.toml` you trust. Nothing is run for a target that is not selected with `--target`.
+- **No shell.** Compiler commands are argument arrays. Target flags are limited to single words without quotes, backslashes, `$` or `;` before they are written into the generated toolchain file.
+- **Isolation between targets** is about correctness, not security: each target has separate state under `.crux/targets/<name>/`, whose name is restricted to lowercase letters, digits, `-` and `_`.
+- A target's compiler flags apply to dependencies as well, unlike `[build]`.
+
+---
+
+## 11. Reporting Security Issues
 
 If you discover a security vulnerability in Crux, please report it responsibly:
 - **Email**: [security@crux-pkg.invalid] *(or create a confidential GitHub Security Advisory)*

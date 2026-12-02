@@ -9,11 +9,13 @@ use super::selection::AmbientEnv;
 use super::systems::cmake::CMake;
 use super::systems::meson::Meson;
 use super::systems::{BuildSystemKind, PackageBuildSystem};
+use super::target::TargetToolchain;
 use super::toolchain::ToolchainInfo;
 use crate::lock::Checksum;
 use crate::package::PackageId;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Request to build a package.
@@ -116,6 +118,13 @@ impl CMakeBuildEngine {
         self
     }
 
+    /// Builds packages for `target` instead of this machine.
+    pub(crate) fn with_target(mut self, target: Option<Arc<TargetToolchain>>) -> Self {
+        self.meson.target = target.clone();
+        self.cmake.target = target;
+        self
+    }
+
     /// Overrides the path to the CMake binary.
     pub fn with_cmake_bin(mut self, bin: impl Into<PathBuf>) -> Self {
         self.cmake.bin = bin.into();
@@ -181,6 +190,16 @@ impl CMakeBuildEngine {
         dependencies: &BuildDependencies,
     ) -> bool {
         self.pipeline(kind).is_fresh(request, dependencies)
+    }
+
+    /// The environment digest an installation built from `request` records.
+    /// The source in `request` is not read.
+    pub(crate) fn environment_digest(
+        &self,
+        kind: BuildSystemKind,
+        request: &BuildRequest,
+    ) -> Result<BuildFingerprint, BuildError> {
+        self.pipeline(kind).environment_digest(request)
     }
 
     /// Builds a package against `dependencies` with its build system `kind`.
