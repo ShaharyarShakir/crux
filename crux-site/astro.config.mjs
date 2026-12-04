@@ -23,6 +23,7 @@ export default defineConfig({
 						{ label: 'Direct Sources', slug: 'guides/direct-sources' },
 						{ label: 'Terminal Output', slug: 'guides/terminal-output' },
 						{ label: 'Build Configuration', slug: 'guides/build-configuration' },
+						{ label: 'Compilation Targets', slug: 'guides/target-configuration' },
 					],
 				},
 				{

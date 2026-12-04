@@ -3,6 +3,13 @@ title: Changelog
 description: Release notes and version history for Crux.
 ---
 
+## [0.2.4] - 2026-12-04
+
+- **Compilation targets**: `[target.<name>]` and `--target` build the application and every dependency with the same compiler, flags and sysroot. See [Compilation Targets](/crux/guides/target-configuration/).
+- **Dependency rebuilds**: changes to the compiler, flags or CMake toolchain file now rebuild dependencies. The first build after upgrading checks existing installations.
+- **Integration**: `crux integrate cmake --output <path>` finds the project root from wherever the file is written.
+- **Not yet supported**: Meson packages and assembly sources in target builds. No cross GCC has been tested.
+
 ## [0.2.3] - 2026-12-01
 
 - **New settings**: `[build] linker_script`, `[build] post_build` and `[run] command`. The last two execute programs chosen by the project, without a sandbox.

@@ -1,6 +1,6 @@
 # Crux Command-Line Interface Reference
 
-**Version**: 0.2.3  
+**Version**: 0.2.4  
 **Binary Name**: `crux`  
 
 ---
@@ -18,7 +18,7 @@ Usage:
 | Option | Short | Description |
 |---|---|---|
 | `--help` | `-h` | Display top-level help or subcommand help when combined with `<command>` |
-| `--version` | `-V` | Print Crux version information (`crux 0.2.3`) |
+| `--version` | `-V` | Print Crux version information (`crux 0.2.4`) |
 | `--color <WHEN>` | | `auto` (default), `always`, or `never`. `auto` colors only when stderr is a terminal and `TERM` is not `dumb`. Precedence: `--color always/never` > `CLICOLOR_FORCE` > `NO_COLOR` > terminal detection. |
 | `--quiet` | `-q` | Suppress routine status and progress; errors and warnings are always shown. |
 | `--verbose` | `-v` | More package, source, cache, and build detail; complete tool output on failure. |

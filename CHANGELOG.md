@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.2.4] - 2026-12-04
 
 ### Upgrading
 - The first `crux build` or `crux run` after upgrading checks each dependency installation the project built earlier. An unchanged one is reused, and its sources must be available.
@@ -16,13 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changing `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH` or the build tools now rebuilds the affected dependencies. Projects that use a CMake toolchain file get new fingerprints once.
 
 ### Added
-- **Compilation targets:** `[target.<name>]` declares compilers, flags, sysroot and architecture for the application and every dependency, selected with `--target <name>` on `build`, `run`, `install` and `integrate cmake`. Each target keeps separate state under `.crux/targets/<name>/`. Application settings and run commands are per target, and individual dependencies accept extra CMake options. See [Compilation Targets](docs/guides/target-configuration.md).
+- **Compilation targets:** `[target.<name>]` declares compilers, flags, sysroot and architecture for the application and every dependency, selected with `--target <name>` on `build`, `run`, `install` and `integrate cmake`. Each target keeps separate state under `.crux/targets/<name>/`, and a package definition cannot override its toolchain. Application settings and run commands are per target, and individual dependencies accept extra CMake options. See [Compilation Targets](docs/guides/target-configuration.md).
 - `examples/riscv32-bare-metal`: a bare-metal RV32 program with a CMake dependency, built with Clang and lld 21 and run on QEMU in debug and release.
 - Not yet supported: Meson packages and assembly sources in target builds. No cross GCC has been tested.
 
 ### Fixed
 - `crux build` and `crux run` kept using installed dependencies after the compiler or flags changed; only the application was rebuilt.
-- A CMake toolchain file was not part of any fingerprint, so a build made with one file was reused for another. Its contents, and files it includes by a literal, `${CMAKE_CURRENT_LIST_DIR}` or `$ENV{...}` path, are now covered.
+- A CMake toolchain file was not part of any fingerprint, so a build made with one file was reused for another. Its contents, and files it includes by a literal, `${CMAKE_CURRENT_LIST_DIR}` or `$ENV{...}` path, are now covered. As in CMake, a relative include is looked up in the source directory.
+- `crux integrate cmake --output <path>` wrote a wrong project root unless the file was two directories below it.
 
 ## [0.2.3] - 2026-12-01
 

@@ -12,7 +12,7 @@ Usage:
 ```
 
 - `-h, --help`: Display help information
-- `-V, --version`: Display Crux version (for example, `crux 0.2.3`)
+- `-V, --version`: Display Crux version (for example, `crux 0.2.4`)
 - `--color <auto|always|never>`: Control colored diagnostics. Precedence: `--color always/never` > `CLICOLOR_FORCE` > `NO_COLOR` > terminal detection.
 - `-q, --quiet`: Suppress routine progress; errors and warnings remain.
 - `-v, --verbose` / `-vv`: More detail, and with `-vv`, live CMake and compiler output.
@@ -247,6 +247,15 @@ crux integrate cmake
 
 # Specify a custom output path
 crux integrate cmake --output .crux/cmake/custom-dependencies.cmake
+```
+
+---
+
+### Compilation targets
+`crux build`, `run`, `install` and `integrate cmake` accept `--target <name>`, which selects the `[target.<name>]` toolchain declared in `crux.toml`. The name is the manifest name, not a compiler triple. See [Compilation Targets](/crux/guides/target-configuration/).
+
+```bash
+crux build --target firmware
 ```
 
 ---

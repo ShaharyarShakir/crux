@@ -2,7 +2,7 @@
 
 **Crux** is a source-first, deterministic C/C++ package manager designed to bring modern dependency management, reproducible builds, and first-class semantic versioning to the C and C++ ecosystems.
 
-> **Status**: `v0.2.3` (build stabilization, linker scripts, and post-build and run commands). Crux is actively tested on Linux (x86_64).
+> **Status**: `v0.2.4` (compilation targets and dependency rebuild fixes). Crux is actively tested on Linux (x86_64).
 
 ---
 
@@ -15,10 +15,12 @@
 - [Package Ecosystem Expansion Report](docs/reports/package-ecosystem-expansion.md) — Package-by-package evidence, reference apps, and honest platform scope.
 - [Installation Guide](docs/guides/installation.md) — Nix Flake, Cargo build, and prebuilt binaries.
 - [Build Configuration](docs/guides/build-configuration.md) — `[build]` compiler flags, linker flags, and AddressSanitizer / UndefinedBehaviorSanitizer support (application only).
+- [Compilation Targets](docs/guides/target-configuration.md) — Build the application and its dependencies for another system with `--target`.
 - [Terminal Output & Diagnostics](docs/guides/terminal-output.md) — Status lines, progress, `--color`, `-q`/`-v`/`-vv`, and Unicode/256-color behavior.
 - [CLI Reference](docs/reference/cli-reference.md) — Full reference for all commands, flags, environment variables, and exit codes.
 - [Security Model & Threat Assessment](docs/reference/security-model.md) — Trust boundaries, process privileges, and archive protections.
 - [Architecture Specification](docs/reference/architecture.md) — Modular design, subsystem boundaries, and data flow.
+- [v0.2.4 Release Notes](docs/releases/v0.2.4-release-notes.md) — Compilation targets, dependency rebuild fixes, and upgrade notes.
 - [v0.2.3 Release Notes](docs/releases/v0.2.3-release-notes.md) — Build fixes, linker scripts, project commands, and upgrade notes.
 - [v0.2.2 Release Notes](docs/releases/v0.2.2-release-notes.md) — Build configuration, compiler sanitizers, build fingerprints, and terminal UI.
 - [v0.2.1 Release Notes](docs/releases/v0.2.1-release-notes.md) — Forward security/documentation hotfix after v0.2.0.
