@@ -99,14 +99,10 @@ impl CMake {
 
         // 3. Resolve the C and C++ compilers and ambient flags
         if let Some(target) = &self.target
-            && let Some(variable) = config
-                .cmake_args
-                .iter()
-                .filter_map(|arg| defined_variable(arg))
-                .find(|name| is_toolchain_variable(name))
+            && let Some(argument) = toolchain_override(&config.cmake_args)
         {
             return Err(BuildError::InvalidConfiguration(format!(
-                "the package definition sets '{variable}', which would override the toolchain \
+                "the package definition passes '{argument}', which would override the toolchain \
                  of target '{}'",
                 target.config.name
             )));
@@ -485,6 +481,30 @@ fn definition<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     })
 }
 
+/// The first thing in `args` that could replace a target's toolchain: a
+/// toolchain variable, given as `-DNAME=value` or `-D NAME=value`, or an option
+/// that loads a toolchain file, a preset or a cache script.
+fn toolchain_override(args: &[String]) -> Option<String> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if ["--toolchain", "--preset", "-C"]
+            .iter()
+            .any(|option| arg.starts_with(option))
+        {
+            return Some(arg.clone());
+        }
+        let joined = match arg.as_str() {
+            "-D" => format!("-D{}", args.next()?),
+            _ => arg.clone(),
+        };
+        if let Some(variable) = defined_variable(&joined).filter(|name| is_toolchain_variable(name))
+        {
+            return Some(variable.to_string());
+        }
+    }
+    None
+}
+
 /// Flags in an unrecorded tree that nothing in this request explains.
 fn tree_has_stray_flags(
     selection: &ToolchainSelection,
@@ -575,5 +595,18 @@ mod tests {
             module_path_argument([Path::new("/a;b")], &[]),
             Err(BuildError::InvalidConfiguration(_))
         ));
+    }
+
+    /// Package definitions cannot pass `-D` on its own; library callers can.
+    #[test]
+    fn a_toolchain_variable_given_as_two_arguments_is_found() {
+        let found = |args: &[&str]| {
+            toolchain_override(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            found(&["-D", "CMAKE_C_COMPILER:STRING=gcc"]).as_deref(),
+            Some("CMAKE_C_COMPILER")
+        );
+        assert_eq!(found(&["-D", "LEAF_EXTRA=1", "-DBUILD_TESTING=OFF"]), None);
     }
 }

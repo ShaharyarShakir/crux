@@ -3,8 +3,9 @@
 use super::IntegrationError;
 use super::validation::ValidatedPackageInstallation;
 use crate::build::BuildProfile;
+use crate::core::paths::normalize_path;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Default relative output path for the CMake integration script.
 pub const DEFAULT_CMAKE_INTEGRATION_SUBPATH: &str = ".crux/cmake/CruxDependencies.cmake";
@@ -56,22 +57,48 @@ pub fn sanitize_cmake_identifier(name: &str) -> String {
     }
 }
 
+/// The relative path from the directory of `output` to `project_root`.
+fn path_to_root(output: &Path, project_root: &Path) -> Result<String, IntegrationError> {
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map(|path| normalize_path(&path))
+            .map_err(|err| {
+                IntegrationError::InvalidPath(format!("cannot resolve '{}': {err}", path.display()))
+            })
+    };
+    let (output, root) = (absolute(output)?, absolute(project_root)?);
+    let from: Vec<_> = output.parent().unwrap_or(&output).components().collect();
+    let to: Vec<_> = root.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let relative: PathBuf = std::iter::repeat_n(Component::ParentDir, from.len() - shared)
+        .chain(to[shared..].iter().copied())
+        .collect();
+    match relative.to_str() {
+        Some("") => Ok(".".to_string()),
+        Some(path) => Ok(path.to_string()),
+        None => Err(IntegrationError::InvalidPath(format!(
+            "'{}' is not valid UTF-8",
+            relative.display()
+        ))),
+    }
+}
+
 /// Generates the complete, deterministic contents of `CruxDependencies.cmake`.
 pub fn generate_cmake_dependencies(
     _project_root: &Path,
     packages: &[ValidatedPackageInstallation],
 ) -> Result<String, IntegrationError> {
-    generate_for_state_dir(packages, ".crux")
+    generate_for_state_dir(packages, ".crux", "../..")
 }
 
 /// [`generate_cmake_dependencies`] for the state directory `state`, relative to
-/// the project root. The file is written to `<state>/cmake/`.
+/// the project root, in a file from whose directory `to_root` leads back there.
 fn generate_for_state_dir(
     packages: &[ValidatedPackageInstallation],
     state: &str,
+    to_root: &str,
 ) -> Result<String, IntegrationError> {
-    // From `<state>/cmake` back to the project root.
-    let to_root = vec![".."; state.split('/').count() + 1].join("/");
+    let to_root = escape_cmake_path(to_root)?;
     let mut out = String::new();
 
     out.push_str(
@@ -315,12 +342,49 @@ impl CMakeIntegrationGenerator {
         &self,
         packages: &[ValidatedPackageInstallation],
     ) -> Result<IntegrationResult, IntegrationError> {
-        let content = generate_for_state_dir(packages, &self.state)?;
+        let to_root = path_to_root(&self.output_path, &self.project_root)?;
+        let content = generate_for_state_dir(packages, &self.state, &to_root)?;
         write_cmake_dependencies_atomically(&self.output_path, &content)?;
         Ok(IntegrationResult {
             integrated_packages: packages.to_vec(),
             output_path: self.output_path.clone(),
             content,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_project_root_is_found_from_wherever_the_file_is_written() {
+        let root = std::env::temp_dir().join(format!("crux_integrate_root_{}", std::process::id()));
+        let content = |output: &str, target: Option<&str>| {
+            let mut generator = CMakeIntegrationGenerator::new(&root);
+            if let Some(name) = target {
+                generator = generator.with_target(name);
+            }
+            if !output.is_empty() {
+                generator = generator.with_output_path(root.join(output));
+            }
+            generator.integrate_packages(&[]).unwrap().content
+        };
+        for (output, target, to_root) in [
+            ("", None, "../.."),
+            ("", Some("board"), "../../../.."),
+            (".crux/cmake/Board.cmake", Some("board"), "../.."),
+            ("Dependencies.cmake", None, "."),
+            ("a/b/c/Dependencies.cmake", None, "../../.."),
+            ("a/../b/Dependencies.cmake", None, ".."),
+        ] {
+            let expected = format!("\"${{CMAKE_CURRENT_LIST_DIR}}/{to_root}\"");
+            let content = content(output, target);
+            assert!(
+                content.contains(&expected),
+                "{output} {target:?}\n{content}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

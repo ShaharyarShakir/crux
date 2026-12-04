@@ -116,7 +116,8 @@ impl PackagePipeline<'_> {
     }
 
     /// The compiler and environment inputs of a build of `request`, without
-    /// its source and dependencies: the fingerprint with both left out.
+    /// its source and dependencies: the fingerprint with both left out. The
+    /// source directory is only where relative toolchain files are found.
     fn digest_without_inputs(
         &self,
         request: &BuildRequest,
@@ -124,7 +125,6 @@ impl PackagePipeline<'_> {
         selection: &ToolchainSelection,
     ) -> Result<BuildFingerprint, BuildError> {
         let mut request = request.clone();
-        request.source_dir = PathBuf::new();
         request.source_checksum = Checksum::new_sha256("0".repeat(64))
             .map_err(|err| BuildError::InvalidConfiguration(err.to_string()))?;
         Ok(self.system.fingerprint(

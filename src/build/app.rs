@@ -420,8 +420,10 @@ impl AppBuildModel {
             .iter()
             .map(|d| format!("{}@{}:{}", d.name, d.version, d.fingerprint))
             .collect();
-        let toolchain_file = environment
-            .toolchain_file_fields(&[&self.layout.profile_dir, &self.layout.generated_dir]);
+        let toolchain_file = environment.toolchain_file_fields(
+            &[&self.layout.profile_dir, &self.layout.generated_dir],
+            &self.layout.generated_dir,
+        );
         let target_fields = cross
             .map(|cross| cross.fingerprint_fields(None))
             .unwrap_or_default();
