@@ -78,13 +78,24 @@ impl AppEnvironment {
     }
 
     /// The contents of the toolchain file CMake takes from the environment.
-    pub(crate) fn toolchain_file_fields(&self, bases: &[&Path]) -> Vec<(&'static str, Vec<u8>)> {
+    pub(crate) fn toolchain_file_fields(
+        &self,
+        bases: &[&Path],
+        source_dir: &Path,
+    ) -> Vec<(&'static str, Vec<u8>)> {
         if self.target.is_some() {
             return Vec::new();
         }
         std::env::var_os("CMAKE_TOOLCHAIN_FILE")
             .filter(|file| !file.is_empty())
-            .map(|file| super::toolchain_file::fingerprint_fields(&file, bases))
+            .map(|file| {
+                super::toolchain_file::fingerprint_fields(
+                    &file,
+                    bases,
+                    source_dir,
+                    &Default::default(),
+                )
+            })
             .unwrap_or_default()
     }
 

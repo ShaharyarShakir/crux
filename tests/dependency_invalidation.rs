@@ -12,8 +12,9 @@ use common::{configure_registry, init_fixture_registry};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(1);
 
@@ -114,6 +115,7 @@ impl Workspace {
         }
         command
             .env("CRUX_HOME", self.root.join("home"))
+            .env("CRUX_CACHE_DIR", self.root.join("cache"))
             .envs(env.iter().copied())
             .args(args)
             .current_dir(&self.project)
@@ -258,4 +260,129 @@ fn install_does_not_reuse_a_build_of_another_toolchain_file() {
     assert!(install(&one).contains("[installed] leaf"));
     assert!(install(&two).contains("[installed] leaf"));
     assert!(install(&one).contains("[cached]"));
+}
+
+/// CMake lets a command's arguments start on a later line.
+#[test]
+fn changes_in_an_include_split_across_lines_rebuild_dependencies() {
+    let ws = Workspace::new("multiline");
+    ws.write(
+        "toolchain/flags.cmake",
+        "set(CMAKE_C_FLAGS_INIT \"-DLEAF_VALUE=1\")\n",
+    );
+    let file = ws.write(
+        "toolchain/main.cmake",
+        "include(\n  \"${CMAKE_CURRENT_LIST_DIR}/flags.cmake\"\n)\n",
+    );
+    let env = [("CMAKE_TOOLCHAIN_FILE", file.to_str().unwrap())];
+    assert_eq!(ws.value(&env).0, 1);
+
+    ws.write(
+        "toolchain/flags.cmake",
+        "set(CMAKE_C_FLAGS_INIT \"-DLEAF_VALUE=2\")\n",
+    );
+    assert_eq!(ws.value(&env).0, 2);
+}
+
+/// CMake resolves a relative include against the source directory, not the
+/// directory of the including file.
+#[test]
+fn a_relative_include_is_followed_from_the_source_directory() {
+    let ws = Workspace::new("relative");
+    let file = ws.write(
+        "toolchain/main.cmake",
+        "include(\"../shared-flags.cmake\" OPTIONAL)\n",
+    );
+    let env = [("CMAKE_TOOLCHAIN_FILE", file.to_str().unwrap())];
+    assert_eq!(ws.value(&env).0, 0);
+
+    // The dependency is configured from a copy of its sources in the cache.
+    let builds = ws.project.join(".crux/builds/leaf/1.0.0");
+    let build = fs::read_dir(builds)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let metadata = fs::read_to_string(build.join("metadata.toml")).unwrap();
+    let source_dir = metadata
+        .lines()
+        .find_map(|line| line.strip_prefix("source_dir = "))
+        .map(|value| PathBuf::from(value.trim_matches(['"', '\''])))
+        .unwrap();
+    assert!(source_dir.starts_with(&ws.root), "{metadata}");
+    let flags = source_dir.parent().unwrap().join("shared-flags.cmake");
+
+    for value in [1, 2] {
+        fs::write(
+            &flags,
+            format!("set(CMAKE_C_FLAGS_INIT \"-DLEAF_VALUE={value}\")\n"),
+        )
+        .unwrap();
+        assert_eq!(ws.value(&env).0, value);
+    }
+}
+
+/// A package may name a toolchain file inside its own source, which in turn
+/// reads one outside it.
+#[test]
+fn changes_behind_a_relative_toolchain_file_rebuild_dependencies() {
+    let ws = Workspace::new("declared");
+    let external = ws.write(
+        "sdk/flags.cmake",
+        "set(CMAKE_C_FLAGS_INIT \"-DLEAF_VALUE=1\")\n",
+    );
+    ws.write(
+        "leaf/package.toml",
+        "[package]\nname = \"leaf\"\nversion = \"1.0.0\"\n\n[build]\nsystem = \"cmake\"\n\
+         cmake_args = [\"-DCMAKE_TOOLCHAIN_FILE=toolchain.cmake\"]\n",
+    );
+    ws.write(
+        "leaf/toolchain.cmake",
+        &format!("include(\"{}\")\n", external.display()),
+    );
+    assert_eq!(ws.value(&[]).0, 1);
+    assert_unchanged(&ws.value(&[]).1);
+
+    ws.write(
+        "sdk/flags.cmake",
+        "set(CMAKE_C_FLAGS_INIT \"-DLEAF_VALUE=2\")\n",
+    );
+    assert_eq!(ws.value(&[]).0, 2);
+}
+
+#[test]
+fn a_self_referencing_environment_value_does_not_hang() {
+    let ws = Workspace::new("selfref");
+    let file = ws.write(
+        "main.cmake",
+        "include(\"$ENV{SDK}/flags.cmake\" OPTIONAL)\n",
+    );
+    ws.crux(&["lock"], &[]);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_crux"));
+    configure_registry(
+        &mut child,
+        &ws.registry,
+        &ws.project.join(".crux/config.toml"),
+    );
+    let mut child = child
+        .env("CRUX_HOME", ws.root.join("home"))
+        .env("CRUX_CACHE_DIR", ws.root.join("cache"))
+        .env("CMAKE_TOOLCHAIN_FILE", &file)
+        .env("SDK", "$ENV{SDK}")
+        .arg("install")
+        .current_dir(&ws.project)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("crux install did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

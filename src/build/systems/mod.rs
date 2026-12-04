@@ -87,7 +87,8 @@ impl PackageBuildSystem<'_> {
     ) -> BuildFingerprint {
         match self {
             Self::Cmake(_) => {
-                let mut extra = selection.toolchain_file_fields(&request.source_dir);
+                let mut extra = selection
+                    .toolchain_file_fields(&request.source_dir, &request.configuration.extra_env);
                 extra.extend(selection.target_fields(request.package_id.name().as_str()));
                 let mut environment = selection.fingerprint_fields();
                 environment.extend(

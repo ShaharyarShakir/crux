@@ -59,7 +59,7 @@ With GCC, `<compiler> -dumpmachine` must equal `triple` exactly. Clang is given 
 
 `[target.X.build]` **replaces** `[build]`. A target inherits no host flags, sanitizers, linker script, post-build or run command; repeat what you want to keep. It accepts the same keys as `[build]`.
 
-Package overrides accept only `-DNAME=value`. They cannot set compilers, flags, the system, sysroot, search paths or the install layout. A package definition that sets a toolchain variable such as `CMAKE_C_FLAGS` fails the target build.
+Package overrides accept only `-DNAME=value`. They cannot set compilers, flags, the system, sysroot, search paths or the install layout. A package definition that sets a toolchain variable such as `CMAKE_C_FLAGS`, or passes `--toolchain`, `--preset` or `-C`, fails the target build.
 
 ## 3. Environment
 

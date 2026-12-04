@@ -343,7 +343,11 @@ impl ToolchainSelection {
 
     /// Fingerprint inputs for the contents of the toolchain file in use, a
     /// relative one being looked up in `source_dir`. Empty without one.
-    pub(crate) fn toolchain_file_fields(&self, source_dir: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    pub(crate) fn toolchain_file_fields(
+        &self,
+        source_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+    ) -> Vec<(&'static str, Vec<u8>)> {
         let Some(file) = &self.toolchain_file else {
             return Vec::new();
         };
@@ -352,7 +356,7 @@ impl ToolchainSelection {
         } else {
             &[source_dir]
         };
-        super::toolchain_file::fingerprint_fields(file, bases)
+        super::toolchain_file::fingerprint_fields(file, bases, source_dir, extra_env)
     }
 }
 

@@ -176,6 +176,7 @@ impl Workspace {
         }
         command
             .env("CRUX_HOME", self.root.join("home"))
+            .env("CRUX_CACHE_DIR", self.root.join("cache"))
             .envs(env.iter().copied())
             .args(args)
             .current_dir(&self.project)
@@ -389,6 +390,24 @@ fn target_mistakes_are_reported() {
     .unwrap();
     let output = ws.crux_fails(&["build", "--target", "board"]);
     assert!(output.contains("CMAKE_C_FLAGS"), "{output}");
+
+    // The other ways CMake accepts to replace it.
+    for (arguments, expected) in [
+        (r#"["--toolchain=other.cmake"]"#, "--toolchain"),
+        (r#"["-Cpreset.cmake"]"#, "-Cpreset.cmake"),
+    ] {
+        fs::write(
+            &definition,
+            original.replace(
+                "system = \"cmake\"",
+                &format!("system = \"cmake\"\ncmake_args = {arguments}"),
+            ),
+        )
+        .unwrap();
+        let output = ws.crux_fails(&["build", "--target", "board"]);
+        assert!(output.contains("override the toolchain"), "{output}");
+        assert!(output.contains(expected), "{output}");
+    }
 
     fs::write(&definition, original.replace("\"cmake\"", "\"meson\"")).unwrap();
     ws.write("leaf/meson.build", "project('leaf', 'c')\n");

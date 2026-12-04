@@ -538,6 +538,19 @@ struct EnvironmentCheck<'a> {
 }
 
 impl EnvironmentCheck<'_> {
+    fn build_metadata_path(
+        &self,
+        id: &PackageId,
+        installation: &ValidatedPackageInstallation,
+    ) -> PathBuf {
+        self.engine
+            .builds_root()
+            .join(id.name().as_str())
+            .join(id.version().to_string())
+            .join(installation.fingerprint.hex_digest())
+            .join("metadata.toml")
+    }
+
     fn state(
         &self,
         locked: &LockedPackage,
@@ -557,14 +570,7 @@ impl EnvironmentCheck<'_> {
         else {
             // Only an installation this project built can be verified as a
             // cache hit. Any other is left alone, as before.
-            let built_here = self
-                .engine
-                .builds_root()
-                .join(id.name().as_str())
-                .join(id.version().to_string())
-                .join(installation.fingerprint.hex_digest())
-                .join("metadata.toml")
-                .is_file();
+            let built_here = self.build_metadata_path(&id, installation).is_file();
             return if built_here {
                 PackageState::EnvironmentUnrecorded
             } else {
@@ -574,7 +580,14 @@ impl EnvironmentCheck<'_> {
         let Ok(checksum) = Checksum::new_sha256("0".repeat(64)) else {
             return PackageState::EnvironmentChanged;
         };
-        let request = BuildRequest::new(id.clone(), PathBuf::new(), checksum)
+        // Where this installation's build found its sources, for toolchain
+        // files named relative to them.
+        let source_dir = fs::read_to_string(self.build_metadata_path(&id, installation))
+            .ok()
+            .and_then(|text| toml::from_str::<crate::build::BuildMetadata>(&text).ok())
+            .map(|metadata| metadata.source_dir)
+            .unwrap_or_default();
+        let request = BuildRequest::new(id.clone(), source_dir, checksum)
             .with_configuration(build_configuration_for(definition, installation.profile));
         // A toolchain that cannot be detected fails again, with its own
         // diagnosis, when the package is processed.
