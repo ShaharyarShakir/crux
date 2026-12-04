@@ -321,8 +321,11 @@ Options:
     --profile <type> Build profile: 'debug' or 'release' (defaults to release for packages, debug for applications)
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
+    --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     -h, --help       Print help information
 ```
+
+`--target <name>` is also accepted by `crux run`, `crux install` and `crux integrate cmake`. It selects a [compilation target](../guides/target-configuration.md) by its manifest name, not by triple.
 
 **Dispatch rule**:
 - `crux build <package>` builds that package from the configured registry. It first builds and installs the package's dependencies for the profile; the package itself is only built.

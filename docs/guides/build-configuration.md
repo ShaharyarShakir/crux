@@ -42,6 +42,8 @@ All keys are optional. Without `[build]`, builds behave exactly as before.
 
 ## 2. Scope: application only, never dependencies
 
+To compile the application and its dependencies for something other than this machine, see [Compilation Targets](target-configuration.md).
+
 `[build]` applies **only to the application target** that `crux build` and `crux run` compile from your `src/`.
 
 Dependencies are built separately from their own recipes and are fingerprinted independently. Project flags are **not** passed to them, because a flag such as `-Wpedantic -Werror` that is right for your code can break a third-party package, and changing your flags must not invalidate or rebuild installed dependencies.
@@ -123,6 +125,8 @@ Crux records a fingerprint in `.crux/build/<profile>/crux-build.fingerprint`. It
 When the fingerprint differs from the recorded one, the profile build tree is discarded and rebuilt, so objects compiled under a different configuration are never reused. A build tree without a record (created by an older Crux) is rebuilt once. Changing nothing reuses the tree and keeps incremental builds.
 
 The `crux.lock` format is unchanged. Dependency installation fingerprints are unchanged by `[build]`, because `[build]` does not apply to dependencies.
+
+**Dependencies** are rebuilt when the compiler, the build tools, `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `CMAKE_PREFIX_PATH`, `PKG_CONFIG_PATH` or the CMake toolchain file change. For a toolchain file, its contents are covered, together with files it includes by a literal, `${CMAKE_CURRENT_LIST_DIR}` or `$ENV{...}` path. Includes built from other variables, modules found on `CMAKE_MODULE_PATH`, and a compiler or sysroot replaced in place under the same version are not detected; use `crux install --force` after such a change.
 
 ---
 

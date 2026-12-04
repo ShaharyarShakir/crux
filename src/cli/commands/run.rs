@@ -1,10 +1,12 @@
 //! Implementation of the `crux run` command.
 
+use crate::build::target::{TargetToolchain, state_dir};
 use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, prepare_adhoc_build};
 use crate::cli::CliError;
 use crate::cli::args::RunArgs;
 use crate::cli::commands::build::ensure_app_dependencies;
 use crate::cli::commands::project_commands::{load_commands, run_custom, run_post_build};
+use crate::cli::commands::target::select_target;
 use crate::project::config::ProjectConfig;
 use crate::project::manifest::{MANIFEST_FILENAME, ProjectLanguage};
 use std::io::Write;
@@ -18,7 +20,23 @@ pub fn run_run<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
+    run_run_for(project_dir, args, None, stdout, stderr)
+}
+
+/// [`run_run`] for the manifest target `target`, when one is named.
+pub(crate) fn run_run_for<W: Write, E: Write>(
+    project_dir: &Path,
+    args: &RunArgs,
+    target: Option<&str>,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> Result<(), CliError> {
     if args.is_adhoc() {
+        if target.is_some() {
+            let err = "--target needs a project; it cannot be used with --bin or --sources";
+            writeln!(stderr, "error: {err}")?;
+            return Err(CliError::General(err.to_string()));
+        }
         return run_adhoc(project_dir, args, stdout, stderr);
     }
 
@@ -59,12 +77,18 @@ pub fn run_run<W: Write, E: Write>(
 
     writeln!(stdout, "Crux Run\n")?;
 
+    let target = select_target(project_dir, target, stderr)?;
+    let target_name = target.as_ref().map(|t| t.config.name.as_str());
+
     // Resolve, lock, and install declared dependencies before compiling.
-    ensure_app_dependencies(project_dir, profile, stdout, stderr)?;
+    ensure_app_dependencies(project_dir, profile, &target, stdout, stderr)?;
 
-    let commands = load_commands(project_dir, stderr)?;
+    let commands = match &target {
+        Some(target) => target.config.commands.clone(),
+        None => load_commands(project_dir, stderr)?,
+    };
 
-    let engine = AppBuildEngine::new();
+    let engine = AppBuildEngine::new().with_target(target.clone());
     let request = AppBuildRequest::new(project_dir)
         .with_profile(profile)
         .with_force(false)
@@ -101,7 +125,14 @@ pub fn run_run<W: Write, E: Write>(
         }
     };
     crate::cli::report::finished(stderr, model.profile, started)?;
-    run_post_build(&commands, &model, &result.executable_path, stdout, stderr)?;
+    run_post_build(
+        &commands,
+        &model,
+        &result.executable_path,
+        target_name,
+        stdout,
+        stderr,
+    )?;
     if let Some(command) = &commands.run {
         writeln!(stdout, "Build successful.\n")?;
         return run_custom(
@@ -109,9 +140,20 @@ pub fn run_run<W: Write, E: Write>(
             &args.app_args,
             &model,
             &result.executable_path,
+            target_name,
             stdout,
             stderr,
         );
+    }
+    if let Some(target) = target.as_ref().filter(|target| !target.runs_on_host()) {
+        let name = &target.config.name;
+        let message = format!(
+            "'{}' was built for target '{name}', which cannot run on this machine; set \
+             [target.{name}.run] command to run it, for example in an emulator",
+            result.executable_path.display()
+        );
+        writeln!(stderr, "error: {message}")?;
+        return Err(CliError::General(message));
     }
     crate::ui::status(
         stderr,
@@ -122,10 +164,12 @@ pub fn run_run<W: Write, E: Write>(
     writeln!(stdout, "Build successful.\n")?;
 
     let executable_path = &result.executable_path;
-    validate_executable(executable_path, &model.project_root).map_err(|msg| {
-        writeln!(stderr, "error: {msg}").ok();
-        CliError::General(msg)
-    })?;
+    validate_executable_in(executable_path, &model.project_root, target.as_deref()).map_err(
+        |msg| {
+            writeln!(stderr, "error: {msg}").ok();
+            CliError::General(msg)
+        },
+    )?;
 
     let run_name = executable_path
         .file_name()
@@ -236,6 +280,15 @@ pub(crate) fn validate_executable(
     executable_path: &Path,
     project_root: &Path,
 ) -> Result<(), String> {
+    validate_executable_in(executable_path, project_root, None)
+}
+
+/// [`validate_executable`] for the build output of `target`.
+fn validate_executable_in(
+    executable_path: &Path,
+    project_root: &Path,
+    target: Option<&TargetToolchain>,
+) -> Result<(), String> {
     if !executable_path.exists() {
         return Err(format!(
             "executable '{}' was not found after a successful build",
@@ -261,7 +314,7 @@ pub(crate) fn validate_executable(
             project_root.display()
         )
     })?;
-    let expected_build_root = canonical_root.join(".crux").join("build");
+    let expected_build_root = state_dir(&canonical_root, target).join("build");
     if !canonical_exe.starts_with(&expected_build_root) {
         return Err(format!(
             "refusing to execute '{}' because it is outside the Crux build output '{}'",

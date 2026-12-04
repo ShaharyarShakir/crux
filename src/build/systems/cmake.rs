@@ -8,14 +8,17 @@ use crate::build::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolc
 use crate::build::selection::{
     AmbientEnv, CompilerDeclarations, ToolchainSelection, same_compiler,
 };
+use crate::build::target::TargetToolchain;
 use crate::build::toolchain::ToolchainInfo;
 use crate::build::{BuildError, BuildResult};
 use crate::install::{InstallError, promote_unwrapped_prefix};
+use crate::project::targets::{defined_variable, is_toolchain_variable};
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 const C_COMPILER: &str = "CMAKE_C_COMPILER";
 const CXX_COMPILER: &str = "CMAKE_CXX_COMPILER";
@@ -27,6 +30,8 @@ pub(crate) struct CMake {
     pub bin: PathBuf,
     pub c_compiler: Option<PathBuf>,
     pub cxx_compiler: Option<PathBuf>,
+    /// Set when building for a `[target.<name>]`.
+    pub target: Option<Arc<TargetToolchain>>,
 }
 
 impl Default for CMake {
@@ -35,6 +40,7 @@ impl Default for CMake {
             bin: PathBuf::from("cmake"),
             c_compiler: None,
             cxx_compiler: None,
+            target: None,
         }
     }
 }
@@ -92,20 +98,36 @@ impl CMake {
         };
 
         // 3. Resolve the C and C++ compilers and ambient flags
+        if let Some(target) = &self.target
+            && let Some(variable) = config
+                .cmake_args
+                .iter()
+                .filter_map(|arg| defined_variable(arg))
+                .find(|name| is_toolchain_variable(name))
+        {
+            return Err(BuildError::InvalidConfiguration(format!(
+                "the package definition sets '{variable}', which would override the toolchain \
+                 of target '{}'",
+                target.config.name
+            )));
+        }
         let definition =
             |name: &'static str| definition(&config.cmake_args, name).map(|value| (name, value));
-        let selection = ToolchainSelection::resolve(
-            config,
-            self.c_compiler.as_deref(),
-            self.cxx_compiler.as_deref(),
-            ambient,
-            &CompilerDeclarations {
-                c: definition(C_COMPILER),
-                cxx: definition(CXX_COMPILER),
-                toolchain_file_variable: Some(TOOLCHAIN_FILE),
-                declares_toolchain_file: definition(TOOLCHAIN_FILE).is_some(),
-            },
-        )?;
+        let selection = match &self.target {
+            Some(target) => ToolchainSelection::for_target(target.clone()),
+            None => ToolchainSelection::resolve(
+                config,
+                self.c_compiler.as_deref(),
+                self.cxx_compiler.as_deref(),
+                ambient,
+                &CompilerDeclarations {
+                    c: definition(C_COMPILER),
+                    cxx: definition(CXX_COMPILER),
+                    toolchain_file_variable: Some(TOOLCHAIN_FILE),
+                    declared_toolchain_file: definition(TOOLCHAIN_FILE).map(|(_, file)| file),
+                },
+            )?,
+        };
 
         let toolchain = ToolchainInfo {
             build_system: Some("cmake".to_string()),
@@ -202,9 +224,24 @@ impl CMake {
 
         configure_cmd.args(compiler_arguments(selection));
 
+        if let Some(target) = &self.target {
+            let file = build_dir.with_file_name("crux-toolchain.cmake");
+            crate::core::filesystem::write_atomically(&file, target.toolchain_file()?.as_bytes())?;
+            let mut argument = OsString::from(format!("-D{TOOLCHAIN_FILE}="));
+            argument.push(&file);
+            configure_cmd.arg(argument);
+            let empty = build_dir.with_file_name("no-system-root");
+            if let Some(argument) = target.find_root_argument(dependencies.prefixes(), &empty) {
+                configure_cmd.arg(argument);
+            }
+        }
+
         // Add custom CMake options
         for arg in &request.configuration.cmake_args {
             configure_cmd.arg(arg);
+        }
+        if let Some(target) = &self.target {
+            configure_cmd.args(target.package_args(request.package_id.name().as_str()));
         }
         if let Some(arg) = module_path_argument(
             dependencies.module_dirs(),

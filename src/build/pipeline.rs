@@ -9,7 +9,9 @@ use super::fingerprint::BuildFingerprint;
 use super::metadata::{ArtifactType, BuildArtifact, BuildMetadata, CURRENT_BUILD_METADATA_VERSION};
 use super::package_dependencies::BuildDependencies;
 use super::selection::{AmbientEnv, ToolchainSelection};
-use super::systems::{BuildStep, PackageBuildSystem, REINSTALL_MARKER};
+use super::systems::{BuildStep, ENVIRONMENT_DIGEST_FILE, PackageBuildSystem, REINSTALL_MARKER};
+use super::toolchain::ToolchainInfo;
+use crate::lock::Checksum;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -113,6 +115,36 @@ impl PackagePipeline<'_> {
         None
     }
 
+    /// The compiler and environment inputs of a build of `request`, without
+    /// its source and dependencies: the fingerprint with both left out.
+    fn digest_without_inputs(
+        &self,
+        request: &BuildRequest,
+        toolchain: &ToolchainInfo,
+        selection: &ToolchainSelection,
+    ) -> Result<BuildFingerprint, BuildError> {
+        let mut request = request.clone();
+        request.source_dir = PathBuf::new();
+        request.source_checksum = Checksum::new_sha256("0".repeat(64))
+            .map_err(|err| BuildError::InvalidConfiguration(err.to_string()))?;
+        Ok(self.system.fingerprint(
+            &request,
+            toolchain,
+            selection,
+            &BuildDependencies::default(),
+        ))
+    }
+
+    /// What an installation of `request` would record about the environment it
+    /// was built in, if it were built now.
+    pub(crate) fn environment_digest(
+        &self,
+        request: &BuildRequest,
+    ) -> Result<BuildFingerprint, BuildError> {
+        let (toolchain, selection) = self.system.detect(&request.configuration, self.ambient)?;
+        self.digest_without_inputs(request, &toolchain, &selection)
+    }
+
     /// Whether [`PackagePipeline::build`] would reuse a cached result.
     pub(crate) fn is_fresh(
         &self,
@@ -160,9 +192,17 @@ impl PackagePipeline<'_> {
 
         // 3. Isolated directory structure
         let layout = self.layout(request, &fingerprint);
+        let environment = self.digest_without_inputs(request, &toolchain, &selection)?;
+        let record_environment = || {
+            crate::core::filesystem::write_atomically(
+                &layout.root.join(ENVIRONMENT_DIGEST_FILE),
+                format!("{environment}\n").as_bytes(),
+            )
+        };
 
         // 4. Check for reusable cached build result
         if let Some(result) = self.cached_result(request, &fingerprint, &layout, &selection) {
+            record_environment()?;
             return Ok(result);
         }
 
@@ -194,6 +234,7 @@ impl PackagePipeline<'_> {
         }
         fs::create_dir_all(build_dir).map_err(BuildError::Io)?;
         fs::create_dir_all(&layout.logs_dir).map_err(BuildError::Io)?;
+        record_environment()?;
 
         // 6. Configure and compile with the package's build system
         let dependencies =

@@ -1,12 +1,15 @@
 //! Implementation of the `crux build` command.
 
 use crate::build::package_dependencies::BuildDependencies;
+use crate::build::systems::BuildSystemKind;
+use crate::build::target::state_dir;
 use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::args::LockArgs;
 use crate::cli::commands::install::{PackageInstaller, run_install_selected, write_prerequisite};
 use crate::cli::commands::lock::run_lock;
 use crate::cli::commands::project_commands::{load_commands, run_post_build};
+use crate::cli::commands::target::{SelectedTarget, check_package_overrides, select_target};
 use crate::cli::commands::{
     DefinitionClosure, build_configuration_for, dependency_failure, missing_definition_error,
     require_supported_build_system, warn_if_not_recorded, warn_legacy_locked_checksum,
@@ -16,21 +19,24 @@ use crate::cli::load_catalog_for_dependency_edits;
 use crate::install::current::{CurrentInstallation, read_current_record};
 use crate::install::{CMakeInstallEngine, InstallRequest};
 use crate::integrate::IntegrationError;
-use crate::integrate::validation::{ValidatedPackageInstallation, validate_package_installation};
+use crate::integrate::validation::{ValidatedPackageInstallation, validate_installation_in};
 use crate::package::{PackageId, PackageName};
 use crate::project::config::ProjectConfig;
 use crate::project::manifest::MANIFEST_FILENAME;
 use crate::registry::load_config;
+use crate::resolution::Checksum;
 use crate::resolution::DirectSource;
 use crate::resolution::catalog::PackageCatalog;
 use crate::resolution::lockfile::{
     LOCKFILE_FILENAME, LockError, LockedPackage, Lockfile, check_lockfile_sync,
 };
-use crate::source::{AcquisitionError, SourceAcquirer, SourceCache, compute_tree_sha256};
+use crate::source::{
+    AcquisitionError, ActiveCatalog, SourceAcquirer, SourceCache, compute_tree_sha256,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Top-level dispatcher for `crux build`.
 ///
@@ -49,9 +55,36 @@ pub fn run_build<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
+    run_build_for(
+        project_dir,
+        package_spec,
+        profile,
+        force,
+        verbose,
+        None,
+        stdout,
+        stderr,
+    )
+}
+
+/// [`run_build`] for the manifest target `target`, when one is named.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_build_for<W: Write, E: Write>(
+    project_dir: &Path,
+    package_spec: Option<&str>,
+    profile: Option<BuildProfile>,
+    force: bool,
+    verbose: bool,
+    target: Option<&str>,
+    stdout: &mut W,
+    stderr: &mut E,
+) -> Result<(), CliError> {
+    // Targets are declared only by [project] manifests, so a selected target
+    // never reaches the dependency-only builds below.
+    let target = select_target(project_dir, target, stderr)?;
     if let Some(spec) = package_spec {
         let prof = profile.unwrap_or(BuildProfile::Release);
-        return run_package_build(project_dir, spec, prof, force, stdout, stderr);
+        return run_package_build(project_dir, spec, prof, force, &target, stdout, stderr);
     }
 
     let manifest_path = project_dir.join(MANIFEST_FILENAME);
@@ -66,7 +99,7 @@ pub fn run_build<W: Write, E: Write>(
 
         if config.is_project {
             let prof = profile.unwrap_or(BuildProfile::Debug);
-            return run_app_build(project_dir, prof, force, verbose, stdout, stderr);
+            return run_app_build(project_dir, prof, force, verbose, &target, stdout, stderr);
         }
 
         // Legacy `[package]` manifests retain v0.1.0 behavior: build locked dependencies.
@@ -93,17 +126,21 @@ fn run_app_build<W: Write, E: Write>(
     profile: BuildProfile,
     force: bool,
     verbose: bool,
+    target: &SelectedTarget,
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
     writeln!(stdout, "Crux Application Build\n")?;
 
     // Resolve, lock, and install declared dependencies before configuring CMake.
-    ensure_app_dependencies(project_dir, profile, stdout, stderr)?;
+    ensure_app_dependencies(project_dir, profile, target, stdout, stderr)?;
 
-    let commands = load_commands(project_dir, stderr)?;
+    let commands = match target {
+        Some(target) => target.config.commands.clone(),
+        None => load_commands(project_dir, stderr)?,
+    };
 
-    let engine = AppBuildEngine::new();
+    let engine = AppBuildEngine::new().with_target(target.clone());
     let request = AppBuildRequest::new(project_dir)
         .with_profile(profile)
         .with_force(force)
@@ -119,6 +156,13 @@ fn run_app_build<W: Write, E: Write>(
     };
 
     writeln!(stdout, "Project:       {}", model.project_name())?;
+    if let Some(target) = target {
+        writeln!(
+            stdout,
+            "Target:        {} ({})",
+            target.config.name, target.config.triple
+        )?;
+    }
     writeln!(stdout, "Language:      {}", model.language.display_name())?;
     writeln!(
         stdout,
@@ -182,7 +226,14 @@ fn run_app_build<W: Write, E: Write>(
                 echo_log(stdout, "CMake build output", &result.build_log_path)?;
             }
             crate::cli::report::finished(stderr, model.profile, started)?;
-            run_post_build(&commands, &model, &result.executable_path, stdout, stderr)?;
+            run_post_build(
+                &commands,
+                &model,
+                &result.executable_path,
+                target.as_ref().map(|t| t.config.name.as_str()),
+                stdout,
+                stderr,
+            )?;
             writeln!(stdout, "\nBuild successful!\n")?;
             writeln!(stdout, "Executable:")?;
             let relative = result
@@ -264,6 +315,7 @@ fn write_build_settings<W: Write>(
 pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
     project_dir: &Path,
     profile: BuildProfile,
+    target: &SelectedTarget,
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
@@ -271,19 +323,24 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         .map_err(|err| CliError::General(err.to_string()))?;
 
     if !config.is_project || config.dependencies.is_empty() {
-        return Ok(());
+        // Nothing a target's package options could apply to.
+        return check_package_overrides(target, &Lockfile::new(), stderr);
     }
 
     let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    let mut catalog = None;
     let needs_lock = if !lockfile_path.is_file() {
         true
     } else {
-        let (catalog, _) =
+        let (loaded, _) =
             load_catalog_for_dependency_edits(project_dir, &config.dependencies, stderr)?;
-        check_lockfile_sync(project_dir, &catalog).is_err()
+        let stale = check_lockfile_sync(project_dir, &loaded).is_err();
+        catalog = Some(loaded);
+        stale
     };
 
     if needs_lock {
+        catalog = None;
         writeln!(
             stdout,
             "Lockfile is missing or out of date; resolving dependencies..."
@@ -301,9 +358,20 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         CliError::Lock(LockError::Lockfile(err))
     })?;
 
+    check_package_overrides(target, &lockfile, stderr)?;
     if lockfile.packages.is_empty() {
         return Ok(());
     }
+    let state_root = state_dir(project_dir, target.as_deref());
+
+    let catalog = match catalog {
+        Some(catalog) => catalog,
+        None => load_catalog_for_dependency_edits(project_dir, &config.dependencies, stderr)?.0,
+    };
+    let environment = EnvironmentCheck {
+        engine: CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone()),
+        catalog: &catalog,
+    };
 
     // Packages without a usable installation, mutable path packages whose
     // source no longer matches what their current installation was built from,
@@ -314,8 +382,8 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
     let mut affected = BTreeSet::new();
     let ordered = sort_packages_topologically(&lockfile.packages);
     for pkg in &ordered {
-        match validate_package_installation(
-            project_dir,
+        match validate_installation_in(
+            &state_root,
             pkg.name.as_str(),
             &pkg.version.to_string(),
             profile,
@@ -326,13 +394,16 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
                 if matches!(state, PackageState::UpToDate)
                     && (pkg.dependencies.iter().any(|d| affected.contains(d.name()))
                         || !built_against_current(
-                            project_dir,
+                            &state_root,
                             &lockfile.packages,
                             pkg,
                             &installation,
                         ))
                 {
                     state = PackageState::DependenciesChanged;
+                }
+                if matches!(state, PackageState::UpToDate) {
+                    state = environment.state(pkg, &installation);
                 }
                 if matches!(state, PackageState::UpToDate) {
                     warn_if_not_recorded(stderr, &installation)?;
@@ -388,6 +459,14 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
             PackageState::DependenciesChanged => {
                 ("outdated", "its dependencies changed".to_string())
             }
+            PackageState::EnvironmentChanged => (
+                "outdated",
+                "its compiler or build environment changed".to_string(),
+            ),
+            PackageState::EnvironmentUnrecorded => (
+                "unverified",
+                "its build environment was not recorded".to_string(),
+            ),
             _ => ("changed", pkg.source.to_string()),
         };
         writeln!(stdout, "  {label}: {} {} ({detail})", pkg.name, pkg.version)?;
@@ -400,6 +479,7 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         false,
         true,
         only.as_ref(),
+        target,
         &mut *stdout,
         &mut *stderr,
     )
@@ -419,7 +499,7 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         .chain(changed.iter().map(|(pkg, _)| pkg))
     {
         let (name, version) = (pkg.name.as_str(), pkg.version.to_string());
-        validate_package_installation(project_dir, name, &version, profile).map_err(|err| {
+        validate_installation_in(&state_root, name, &version, profile).map_err(|err| {
             let msg = format!(
                 "dependency '{name}' ({version}) is still unavailable after installation: {err}\n\
                  hint: run 'crux install --profile {profile} --force' to rebuild it"
@@ -443,6 +523,66 @@ enum PackageState {
     /// Dependency installations differ from those it was built against, or
     /// those were never recorded.
     DependenciesChanged,
+    /// The compiler, its flags or a toolchain file differ.
+    EnvironmentChanged,
+    /// The installation predates environment recording. Installing it again
+    /// reuses it when nothing changed.
+    EnvironmentUnrecorded,
+}
+
+/// Compares the compiler and environment an installation was built in with the
+/// ones a build would use now.
+struct EnvironmentCheck<'a> {
+    engine: CMakeBuildEngine,
+    catalog: &'a ActiveCatalog,
+}
+
+impl EnvironmentCheck<'_> {
+    fn state(
+        &self,
+        locked: &LockedPackage,
+        installation: &ValidatedPackageInstallation,
+    ) -> PackageState {
+        let id = locked.id();
+        // A package that cannot be built is reported by whatever needs it.
+        let Some(definition) = self.catalog.definition(&id) else {
+            return PackageState::UpToDate;
+        };
+        let declared = definition.build.as_ref().map(|b| b.system.as_str());
+        let Some(kind) = BuildSystemKind::from_declared(declared) else {
+            return PackageState::UpToDate;
+        };
+        let Some(recorded) =
+            recorded_installation(installation).and_then(|record| record.environment_digest)
+        else {
+            // Only an installation this project built can be verified as a
+            // cache hit. Any other is left alone, as before.
+            let built_here = self
+                .engine
+                .builds_root()
+                .join(id.name().as_str())
+                .join(id.version().to_string())
+                .join(installation.fingerprint.hex_digest())
+                .join("metadata.toml")
+                .is_file();
+            return if built_here {
+                PackageState::EnvironmentUnrecorded
+            } else {
+                PackageState::UpToDate
+            };
+        };
+        let Ok(checksum) = Checksum::new_sha256("0".repeat(64)) else {
+            return PackageState::EnvironmentChanged;
+        };
+        let request = BuildRequest::new(id.clone(), PathBuf::new(), checksum)
+            .with_configuration(build_configuration_for(definition, installation.profile));
+        // A toolchain that cannot be detected fails again, with its own
+        // diagnosis, when the package is processed.
+        match self.engine.environment_digest(kind, &request) {
+            Ok(current) if current.as_str() == recorded => PackageState::UpToDate,
+            _ => PackageState::EnvironmentChanged,
+        }
+    }
 }
 
 fn recorded_installation(
@@ -457,12 +597,12 @@ fn recorded_installation(
 /// Whether `installation` was built against the dependency installations that
 /// are current now.
 fn built_against_current(
-    project_dir: &Path,
+    state_root: &Path,
     packages: &[LockedPackage],
     locked: &LockedPackage,
     installation: &ValidatedPackageInstallation,
 ) -> bool {
-    BuildDependencies::for_locked(project_dir, packages, locked, installation.profile).is_ok_and(
+    BuildDependencies::for_locked(state_root, packages, locked, installation.profile).is_ok_and(
         |current| {
             recorded_installation(installation)
                 .map(|record| record.dependencies)
@@ -536,6 +676,7 @@ fn run_package_build<W: Write, E: Write>(
     spec: &str,
     profile: BuildProfile,
     force: bool,
+    target: &SelectedTarget,
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
@@ -551,8 +692,8 @@ fn run_package_build<W: Write, E: Write>(
     let reporter = crate::cli::report::AcquisitionReporter::new();
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
-    let builds_root = project_dir.join(".crux").join("builds");
-    let build_engine = CMakeBuildEngine::new(&builds_root);
+    let state_root = state_dir(project_dir, target.as_deref());
+    let build_engine = CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone());
 
     let (catalog, reg_note) = match load_active_catalog(project_dir, stderr) {
         Ok(pair) => pair,
@@ -631,12 +772,11 @@ fn run_package_build<W: Write, E: Write>(
             None
         };
         let closure = DefinitionClosure::collect(&id, &catalog, lockfile.as_ref())?;
-        let install_engine = CMakeInstallEngine::new(
-            project_dir.join(".crux").join("installed"),
-            project_dir.join(".crux").join("staging"),
-        );
+        let install_engine =
+            CMakeInstallEngine::new(state_root.join("installed"), state_root.join("staging"));
         let installer = PackageInstaller {
             project_dir,
+            state_dir: &state_root,
             catalog: &catalog,
             acquirer: &acquirer,
             reporter: &reporter,
@@ -653,7 +793,7 @@ fn run_package_build<W: Write, E: Write>(
             let result = installer.install(dep, &closure, locked, false, stderr)?;
             write_prerequisite(stdout, dep, &result)?;
         }
-        BuildDependencies::resolve(project_dir, &closure.dependencies_of(&id)?, profile)
+        BuildDependencies::resolve(&state_root, &closure.dependencies_of(&id)?, profile)
             .map_err(|err| dependency_failure(stderr, err, &id))?
     };
 
@@ -800,9 +940,13 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
 
         let build_system = require_supported_build_system(def, &id, stderr)?;
 
-        let dependencies =
-            BuildDependencies::for_locked(project_dir, &lockfile.packages, locked, profile)
-                .map_err(|err| dependency_failure(stderr, err, &id))?;
+        let dependencies = BuildDependencies::for_locked(
+            &project_dir.join(".crux"),
+            &lockfile.packages,
+            locked,
+            profile,
+        )
+        .map_err(|err| dependency_failure(stderr, err, &id))?;
 
         let acquired = catalog.acquire_locked_with_status(&acquirer, project_dir, locked, force);
         reporter.flush_into(stderr)?;

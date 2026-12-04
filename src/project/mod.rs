@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod import;
 pub mod init;
 pub mod manifest;
+pub(crate) mod targets;
 
 pub use build_settings::{BuildSettings, BuildSettingsError, Sanitizer};
 pub use check::{CheckError, CheckReport, check_project};

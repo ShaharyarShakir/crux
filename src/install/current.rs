@@ -31,6 +31,10 @@ pub(crate) struct CurrentInstallation {
     /// was built against. Empty when there are none or they are unknown.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub dependencies: BTreeMap<String, String>,
+    /// Digest of the compiler and environment inputs of the build. Absent in
+    /// records written by Crux 0.2.3 and older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_digest: Option<String>,
 }
 
 /// Path of the record for `profile` inside a package version directory.
@@ -103,6 +107,7 @@ mod tests {
             fingerprint: BuildFingerprint::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
             source_checksum: None,
             dependencies: BTreeMap::from([("leaf".to_string(), "1.0.0@sha256:x".to_string())]),
+            environment_digest: Some(format!("sha256:{}", "b".repeat(64))),
         }
     }
 

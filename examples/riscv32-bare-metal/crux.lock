@@ -1,0 +1,7 @@
+lockfile_version = 1
+
+[[package]]
+name = "tinydep"
+version = "0.1.0"
+source = "path+dep/tinydep"
+checksum = "sha256:f80a33e59ddccea900aca0e15b678368c2ef7c1b328ec318e073e23b6f647f07"

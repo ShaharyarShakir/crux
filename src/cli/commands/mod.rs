@@ -30,6 +30,7 @@ pub mod registry;
 pub mod remove;
 pub mod resolve;
 pub mod run;
+pub(crate) mod target;
 pub mod toolchain;
 
 pub use add::run_add;

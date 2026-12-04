@@ -1,0 +1,28 @@
+[project]
+name = "riscv32-bare-metal"
+version = "0.1.0"
+language = "c"
+standard = "c11"
+
+[dependencies]
+tinydep = { path = "dep/tinydep", version = "0.1.0" }
+
+# Bare-metal RV32 for QEMU's `virt` machine, with LLVM 21 taken from PATH.
+# See README.md for the shell that provides it.
+[target.riscv32_virt]
+triple    = "riscv32-unknown-none-elf"
+system    = "none"
+processor = "riscv32"
+c         = ["clang"]
+cxx       = ["clang++"]
+ar        = "llvm-ar"
+ranlib    = "llvm-ranlib"
+c_flags      = ["-march=rv32imac", "-mabi=ilp32", "-mcmodel=medany", "-ffreestanding"]
+cxx_flags    = ["-march=rv32imac", "-mabi=ilp32", "-mcmodel=medany", "-ffreestanding", "-fno-exceptions", "-fno-rtti"]
+linker_flags = ["-march=rv32imac", "-mabi=ilp32", "-nostdlib", "-nostartfiles", "-fuse-ld=lld"]
+
+[target.riscv32_virt.build]
+linker_script = "linker/virt.ld"
+
+[target.riscv32_virt.run]
+command = ["sh", "scripts/run-qemu.sh", "{artifact}"]

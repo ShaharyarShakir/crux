@@ -133,6 +133,7 @@ Options:
     --profile <name> Build profile (debug or release; defaults to release)
     --output <path>  Custom output path (defaults to .crux/cmake/CruxDependencies.cmake)
     --locked         Verify crux.lock is synchronized and requires packages to be locked
+    --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     -h, --help       Print help information
 ";
 
@@ -150,6 +151,7 @@ Options:
     --profile <name> Build profile (debug or release; defaults to release)
     --force          Force reinstall even if already installed with matching fingerprint
     --locked         Require exact match with crux.lock
+    --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     -h, --help       Print help information
 ";
 
@@ -170,6 +172,7 @@ Options:
     --profile <type> Build profile (debug or release; defaults to release for packages, debug for applications)
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
+    --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     -h, --help       Print help information
 
 Dispatch:
@@ -303,6 +306,7 @@ Options:
     --debug          Build and run the debug configuration (default)
     --release        Build and run the release configuration
     -v, --verbose    Show verbose compiler and CMake output
+    --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     -h, --help       Print help information
 
 Arguments:

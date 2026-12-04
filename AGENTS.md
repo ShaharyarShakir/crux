@@ -61,6 +61,7 @@ Crux uses a directory-based modular architecture within a single Cargo crate. Wh
    - `dependency.rs`: `Dependency` requirements and version constraints.
 3. **`src/project/`**: User project workspace management:
    - `manifest.rs`: `Manifest` (`crux.toml`) parsing and validation.
+   - `targets.rs`: `[target.<name>]` model and validation.
    - `init.rs`: Package initialization (`init_project`).
    - `check.rs`: Manifest validation and dependency reporting (`check_project`).
 4. **`src/resolution/`**: Dependency resolution and lockfile synchronization:
@@ -78,6 +79,8 @@ Crux uses a directory-based modular architecture within a single Cargo crate. Wh
 7. **`src/build/`**: Build system execution:
    - `metadata.rs`: Build profiles, configuration, artifact classification.
    - `toolchain.rs`: CMake and compiler detection.
+   - `target.rs`: Target toolchain resolution, state directory and generated CMake toolchain file.
+   - `toolchain_file.rs`: Fingerprint inputs of a CMake toolchain file.
    - `fingerprint.rs`: Deterministic build fingerprint generation.
    - `engine.rs`: Out-of-source CMake build execution (`CMakeBuildEngine`).
 8. **`src/install/`**: Package installation:

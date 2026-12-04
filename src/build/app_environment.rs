@@ -5,6 +5,7 @@
 //! every CMake invocation, so the two cannot disagree.
 
 use super::selection::{FLAG_VARIABLES, select_compiler};
+use super::target::TargetToolchain;
 use crate::project::manifest::ProjectLanguage;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -17,6 +18,8 @@ pub(crate) struct AppEnvironment {
     compiler_args: Vec<String>,
     /// `CFLAGS`, `CXXFLAGS` and `LDFLAGS`; `None` means unset.
     flags: [(&'static str, Option<OsString>); 3],
+    /// For a target build, whether this machine's packages are hidden.
+    target: Option<bool>,
 }
 
 impl AppEnvironment {
@@ -32,6 +35,17 @@ impl AppEnvironment {
         Self {
             compiler_args,
             flags: FLAG_VARIABLES.map(|key| (key, std::env::var_os(key))),
+            target: None,
+        }
+    }
+
+    /// The environment of a target build, which takes nothing from this one:
+    /// the generated toolchain file names the compilers and flags.
+    pub(crate) fn for_target(target: &TargetToolchain) -> Self {
+        Self {
+            compiler_args: Vec::new(),
+            flags: FLAG_VARIABLES.map(|key| (key, None)),
+            target: Some(target.isolated()),
         }
     }
 
@@ -63,9 +77,27 @@ impl AppEnvironment {
         args.chain(flags).collect()
     }
 
+    /// The contents of the toolchain file CMake takes from the environment.
+    pub(crate) fn toolchain_file_fields(&self, bases: &[&Path]) -> Vec<(&'static str, Vec<u8>)> {
+        if self.target.is_some() {
+            return Vec::new();
+        }
+        std::env::var_os("CMAKE_TOOLCHAIN_FILE")
+            .filter(|file| !file.is_empty())
+            .map(|file| super::toolchain_file::fingerprint_fields(&file, bases))
+            .unwrap_or_default()
+    }
+
     /// Gives `command` exactly the fingerprinted values. Absent variables are
     /// removed so that CMake cannot pick up anything else.
     pub(crate) fn apply(&self, command: &mut Command) {
+        if let Some(isolated) = self.target {
+            TargetToolchain::scrub_environment(command);
+            if isolated {
+                command.env("PKG_CONFIG_LIBDIR", "");
+            }
+            return;
+        }
         for (key, value) in &self.flags {
             match value {
                 Some(value) => command.env(key, value),
