@@ -1,7 +1,6 @@
 //! Implementation of the `crux install` command.
 
 use crate::build::package_dependencies::BuildDependencies;
-use crate::build::target::state_dir;
 use crate::build::{BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::commands::build::sort_packages_topologically;
@@ -12,6 +11,7 @@ use crate::cli::commands::{
 };
 use crate::cli::load_active_catalog;
 use crate::cli::report::AcquisitionReporter;
+use crate::cli::workspace::layout_of;
 use crate::install::{CMakeInstallEngine, InstallRequest, InstallResult};
 use crate::package::{PackageId, PackageName};
 use crate::project::manifest::MANIFEST_FILENAME;
@@ -193,7 +193,10 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
     mut stdout: W1,
     mut stderr: W2,
 ) -> Result<(), CliError> {
-    let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    // In a workspace the lockfile, `.crux` and locked paths are the root's.
+    let layout = layout_of(project_dir, &mut stderr)?;
+    let root = layout.root.as_path();
+    let lockfile_path = root.join(LOCKFILE_FILENAME);
 
     // If --locked was specified, verify lockfile presence immediately
     if locked && !lockfile_path.is_file() {
@@ -205,7 +208,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
         return Err(err);
     }
 
-    let (catalog, _catalog_note) = match load_active_catalog(project_dir, &mut stderr) {
+    let (catalog, _catalog_note) = match load_active_catalog(root, &mut stderr) {
         Ok(pair) => pair,
         Err(err) => {
             writeln!(stderr, "{err}")?;
@@ -216,9 +219,9 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
 
     // If --locked was specified, validate synchronization with crux.toml if manifest exists
     if locked {
-        let manifest_path = project_dir.join(MANIFEST_FILENAME);
+        let manifest_path = root.join(MANIFEST_FILENAME);
         if manifest_path.is_file()
-            && let Err(err) = check_lockfile_sync(project_dir, &catalog)
+            && let Err(err) = check_lockfile_sync(root, &catalog)
         {
             let cli_err = CliError::Lock(err);
             writeln!(stderr, "{cli_err}")?;
@@ -226,12 +229,12 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
         }
     }
 
-    let state_root = state_dir(project_dir, target.as_deref());
+    let state_root = layout.deps_state_dir(target.as_ref().map(|t| t.config.name.as_str()));
     let builds_root = state_root.join("builds");
     let install_root = state_root.join("installed");
     let staging_root = state_root.join("staging");
 
-    let config = match load_config(Some(project_dir)) {
+    let config = match load_config(Some(root)) {
         Ok(cfg) => cfg,
         Err(err) => {
             let cli_err = CliError::Registry(Box::new(err));
@@ -330,7 +333,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
         }
 
         let installer = PackageInstaller {
-            project_dir,
+            project_dir: root,
             state_dir: &state_root,
             catalog: &catalog,
             acquirer: &acquirer,
@@ -413,15 +416,15 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
             err
         })?;
 
-        check_package_overrides(target, &lockfile, &mut stderr)?;
+        check_package_overrides(target, &layout.scoped(&lockfile), &mut stderr)?;
         if lockfile.packages.is_empty() {
             writeln!(stdout, "No dependencies to install in lockfile.")?;
             return Ok(());
         }
 
         let mut ordered_packages = sort_packages_topologically(&lockfile.packages);
-        if let Some(only) = only {
-            ordered_packages.retain(|pkg| only.contains(&pkg.name));
+        if let Some(names) = only.cloned().or_else(|| layout.member_packages(&lockfile)) {
+            ordered_packages.retain(|pkg| names.contains(&pkg.name));
         }
         writeln!(
             stdout,
@@ -447,8 +450,7 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
                 BuildDependencies::for_locked(&state_root, &lockfile.packages, locked_pkg, profile)
                     .map_err(|err| dependency_failure(&mut stderr, err, &id))?;
 
-            let acquired =
-                catalog.acquire_locked_with_status(&acquirer, project_dir, locked_pkg, false);
+            let acquired = catalog.acquire_locked_with_status(&acquirer, root, locked_pkg, false);
             reporter.flush_into(&mut stderr)?;
             let (acquired, status) = acquired.map_err(|e| {
                 writeln!(stderr, "error: failed to acquire package '{id}': {e}").ok();

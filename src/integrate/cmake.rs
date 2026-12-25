@@ -310,6 +310,12 @@ impl CMakeIntegrationGenerator {
         self
     }
 
+    /// Reads installations from `state`, relative to the root.
+    pub(crate) fn with_state(mut self, state: String) -> Self {
+        self.state = state;
+        self
+    }
+
     /// Sets the target build profile.
     pub fn with_profile(mut self, profile: BuildProfile) -> Self {
         self.profile = profile;

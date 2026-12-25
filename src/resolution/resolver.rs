@@ -493,6 +493,34 @@ impl<'a> Resolver<'a> {
         root_dependencies: &[Dependency],
         preferences: &BTreeMap<PackageName, semver::Version>,
     ) -> Result<ResolvedGraph, ResolutionError> {
+        let roots = root_dependencies
+            .iter()
+            .map(|dep| (root_package.clone(), dep))
+            .collect::<Vec<_>>();
+        self.resolve_from(root_package, &roots, preferences)
+    }
+
+    /// [`Resolver::resolve_with_preferences`] for several roots sharing one
+    /// graph, such as workspace members. A conflict names the root that
+    /// declared each requirement.
+    pub(crate) fn resolve_roots(
+        &self,
+        roots: &[(PackageId, Dependency)],
+        preferences: &BTreeMap<PackageName, semver::Version>,
+    ) -> Result<ResolvedGraph, ResolutionError> {
+        let roots = roots
+            .iter()
+            .map(|(root, dep)| (Some(root.clone()), dep))
+            .collect::<Vec<_>>();
+        self.resolve_from(None, &roots, preferences)
+    }
+
+    fn resolve_from(
+        &self,
+        root_package: Option<PackageId>,
+        roots: &[(Option<PackageId>, &Dependency)],
+        preferences: &BTreeMap<PackageName, semver::Version>,
+    ) -> Result<ResolvedGraph, ResolutionError> {
         let mut context = ResolutionContext {
             selected: BTreeMap::new(),
             constraints: BTreeMap::new(),
@@ -500,20 +528,20 @@ impl<'a> Resolver<'a> {
         };
 
         // Register initial root constraints
-        for dep in root_dependencies {
+        for (dependent, dep) in roots {
             context
                 .constraints
                 .entry(dep.name().clone())
                 .or_default()
                 .push(RequirementSource {
-                    dependent: root_package.clone(),
+                    dependent: dependent.clone(),
                     requirement: dep.version_req().clone(),
                 });
         }
 
         // Distinct, alphabetically sorted pending packages
         let mut pending: BTreeSet<PackageName> =
-            root_dependencies.iter().map(|d| d.name().clone()).collect();
+            roots.iter().map(|(_, d)| d.name().clone()).collect();
 
         self.solve(&mut pending, &mut context, preferences)?;
 
@@ -546,7 +574,7 @@ impl<'a> Resolver<'a> {
 
         Ok(ResolvedGraph {
             root_package,
-            root_dependencies: root_dependencies.to_vec(),
+            root_dependencies: roots.iter().map(|(_, d)| (*d).clone()).collect(),
             packages,
             edges: context.edges,
         })
