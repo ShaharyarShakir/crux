@@ -3,8 +3,9 @@
 use crate::cli::CliError;
 use crate::cli::commands::{missing_definition_error, warn_legacy_locked_checksum};
 use crate::cli::load_active_catalog;
+use crate::cli::workspace::{Roots, read_roots};
 use crate::package::{PackageId, PackageName};
-use crate::project::manifest::{MANIFEST_FILENAME, Manifest};
+use crate::project::manifest::MANIFEST_FILENAME;
 use crate::registry::load_config;
 use crate::resolution::catalog::PackageCatalog;
 use crate::resolution::lockfile::{LOCKFILE_FILENAME, LockError, LockedPackage, Lockfile};
@@ -113,7 +114,7 @@ pub fn run_fetch<W: Write, E: Write>(
             return Err(err);
         }
 
-        let manifest = Manifest::load_from_path(&manifest_path).map_err(|e| {
+        let Roots { heading, roots } = read_roots(project_dir).map_err(|e| {
             let err = CliError::Io(e.to_string());
             writeln!(stderr, "{err}").ok();
             err
@@ -135,12 +136,12 @@ pub fn run_fetch<W: Write, E: Write>(
         } else {
             writeln!(
                 stdout,
-                "No lockfile found. Resolving dependencies for '{}'...",
-                manifest.package.name
+                "No lockfile found. Resolving dependencies for {}...",
+                heading.split(" (").next().unwrap_or(&heading)
             )?;
             let resolver = Resolver::new(&catalog);
             let graph = resolver
-                .resolve(Some(manifest.package.id()), &manifest.dependencies)
+                .resolve_roots(&roots, &std::collections::BTreeMap::new())
                 .map_err(|e| {
                     let err = CliError::Resolution(Box::new(e));
                     writeln!(stderr, "{err}").ok();

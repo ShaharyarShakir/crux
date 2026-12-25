@@ -26,7 +26,7 @@ use super::generator::{
 use super::metadata::BuildProfile;
 use super::pkg_config::PkgConfigScope;
 use super::sanitizer::check_sanitizer_support_with_args;
-use super::target::{TargetToolchain, state_dir};
+use super::target::TargetToolchain;
 use super::toolchain::{
     CompilerFamily, ProjectToolchain, ToolchainError, detect_application_toolchain,
     detect_target_toolchain, find_in_path,
@@ -36,13 +36,16 @@ use crate::core::process::{
     DEFAULT_TAIL_LIMIT, LoggedRun, OutputTee, ProcessOutput, describe_command, run_logged,
     run_with_timeout,
 };
+use crate::integrate::escape_cmake_path;
 use crate::project::commands::ProjectCommands;
 use crate::project::config::ProjectConfig;
 use crate::project::import::ImportMetadata;
 use crate::project::manifest::{
     ProjectLanguage, default_standard_for_language, load_project_commands, normalize_standard,
 };
+use crate::project::workspace::Layout;
 use crate::resolution::lockfile::{LOCKFILE_FILENAME, Lockfile};
+use crate::resolution::source::relative_source_path;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -343,11 +346,16 @@ impl AppBuildModel {
         let sources = discover_sources_with_roots(&project_root, language, import_source_roots)
             .map_err(map_discovery_error)?;
 
+        // In a workspace the lockfile and dependencies are the root's.
+        let layout_paths = Layout::of(&project_root)
+            .map_err(|err| BuildError::InvalidConfiguration(err.to_string()))?;
+        let target_name = cross.map(|cross| cross.config.name.as_str());
+
         // 7. Resolve the dependency link plan from validated installations.
         let dependencies = if config.dependencies.is_empty() {
             AppDependencyPlan::default()
         } else {
-            let lockfile_path = project_root.join(LOCKFILE_FILENAME);
+            let lockfile_path = layout_paths.root.join(LOCKFILE_FILENAME);
             let lockfile = Lockfile::load_from_path(&lockfile_path).map_err(|err| {
                 BuildError::InvalidConfiguration(format!(
                     "unable to link dependencies: lockfile '{}' could not be read ({err}); \
@@ -362,7 +370,7 @@ impl AppBuildModel {
                 None => PkgConfigScope::Host,
             };
             plan_dependencies_in(
-                &state_dir(&project_root, cross),
+                &layout_paths.deps_state_dir(target_name),
                 &lockfile,
                 &config.dependencies,
                 profile,
@@ -375,8 +383,11 @@ impl AppBuildModel {
 
         // 9. Derive the application target and deterministic layout.
         let target = AppTarget::for_project(config.name());
-        let layout =
-            AppBuildLayout::in_state_dir(&state_dir(&project_root, cross), profile, &target);
+        let layout = AppBuildLayout::in_state_dir(
+            &layout_paths.app_state_dir(target_name),
+            profile,
+            &target,
+        );
 
         Ok(Self {
             project_root,
@@ -658,9 +669,22 @@ impl AppBuildEngine {
         let dependency_link_options = model.dependencies.link_options();
 
         // `.crux/build/generated`, or `.crux/targets/<name>/build/generated`.
-        let to_root = match cross {
-            Some(_) => "../../../../..",
-            None => "../../..",
+        // A nested workspace member builds outside its own directory.
+        let to_root = if model.layout.generated_dir.starts_with(&model.project_root) {
+            match cross {
+                Some(_) => "../../../../..",
+                None => "../../..",
+            }
+            .to_string()
+        } else {
+            relative_source_path(&model.layout.generated_dir, &model.project_root)
+                .and_then(|path| escape_cmake_path(&path).ok())
+                .ok_or_else(|| {
+                    BuildError::InvalidConfiguration(format!(
+                        "cannot express '{}' relative to the build directory",
+                        model.project_root.display()
+                    ))
+                })?
         };
         let app_config = AppCMakeConfig {
             project_root: &model.project_root,
@@ -681,7 +705,7 @@ impl AppBuildEngine {
             dependency_link_options: &dependency_link_options,
             build_settings: &model.config.build,
         };
-        let mut generated_content = generate_below_root(&app_config, to_root)?;
+        let mut generated_content = generate_below_root(&app_config, &to_root)?;
         if let Some((_, script)) = &linker_script {
             generated_content.push_str(&linker_script_section(&model.target.name, script));
         }

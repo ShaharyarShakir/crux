@@ -2,7 +2,6 @@
 
 use crate::build::package_dependencies::BuildDependencies;
 use crate::build::systems::BuildSystemKind;
-use crate::build::target::state_dir;
 use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::args::LockArgs;
@@ -16,6 +15,7 @@ use crate::cli::commands::{
 };
 use crate::cli::load_active_catalog;
 use crate::cli::load_catalog_for_dependency_edits;
+use crate::cli::workspace::layout_of;
 use crate::install::current::{CurrentInstallation, read_current_record};
 use crate::install::{CMakeInstallEngine, InstallRequest};
 use crate::integrate::IntegrationError;
@@ -236,9 +236,11 @@ fn run_app_build<W: Write, E: Write>(
             )?;
             writeln!(stdout, "\nBuild successful!\n")?;
             writeln!(stdout, "Executable:")?;
+            let root = layout_of(&model.project_root, stderr)?.root;
             let relative = result
                 .executable_path
                 .strip_prefix(&model.project_root)
+                .or_else(|_| result.executable_path.strip_prefix(&root))
                 .unwrap_or(&result.executable_path);
             writeln!(stdout, "  {}", relative.display())?;
             writeln!(
@@ -327,14 +329,15 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         return check_package_overrides(target, &Lockfile::new(), stderr);
     }
 
-    let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    let layout = layout_of(project_dir, stderr)?;
+    let root = layout.root.as_path();
+    let lockfile_path = root.join(LOCKFILE_FILENAME);
     let mut catalog = None;
     let needs_lock = if !lockfile_path.is_file() {
         true
     } else {
-        let (loaded, _) =
-            load_catalog_for_dependency_edits(project_dir, &config.dependencies, stderr)?;
-        let stale = check_lockfile_sync(project_dir, &loaded).is_err();
+        let (loaded, _) = load_catalog_for_dependency_edits(root, &[], stderr)?;
+        let stale = check_lockfile_sync(root, &loaded).is_err();
         catalog = Some(loaded);
         stale
     };
@@ -345,7 +348,7 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
             stdout,
             "Lockfile is missing or out of date; resolving dependencies..."
         )?;
-        run_lock(project_dir, &LockArgs { update: false }, stdout, stderr)?;
+        run_lock(root, &LockArgs { update: false }, stdout, stderr)?;
         writeln!(stdout)?;
     }
 
@@ -358,15 +361,17 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         CliError::Lock(LockError::Lockfile(err))
     })?;
 
+    // A workspace member only needs its own part of the shared lockfile.
+    let lockfile = layout.scoped(&lockfile);
     check_package_overrides(target, &lockfile, stderr)?;
     if lockfile.packages.is_empty() {
         return Ok(());
     }
-    let state_root = state_dir(project_dir, target.as_deref());
+    let state_root = layout.deps_state_dir(target.as_ref().map(|t| t.config.name.as_str()));
 
     let catalog = match catalog {
         Some(catalog) => catalog,
-        None => load_catalog_for_dependency_edits(project_dir, &config.dependencies, stderr)?.0,
+        None => load_catalog_for_dependency_edits(root, &[], stderr)?.0,
     };
     let environment = EnvironmentCheck {
         engine: CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone()),
@@ -390,7 +395,7 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         ) {
             Err(err) => missing.push((pkg, err)),
             Ok(installation) => {
-                let mut state = path_source_state(project_dir, pkg, &installation)?;
+                let mut state = path_source_state(root, pkg, &installation)?;
                 if matches!(state, PackageState::UpToDate)
                     && (pkg.dependencies.iter().any(|d| affected.contains(d.name()))
                         || !built_against_current(
@@ -693,6 +698,8 @@ fn run_package_build<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
+    let layout = layout_of(project_dir, stderr)?;
+    let project_dir = layout.root.as_path();
     let config = match load_config(Some(project_dir)) {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -705,7 +712,7 @@ fn run_package_build<W: Write, E: Write>(
     let reporter = crate::cli::report::AcquisitionReporter::new();
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
-    let state_root = state_dir(project_dir, target.as_deref());
+    let state_root = layout.deps_state_dir(target.as_ref().map(|t| t.config.name.as_str()));
     let build_engine = CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone());
 
     let (catalog, reg_note) = match load_active_catalog(project_dir, stderr) {
@@ -866,6 +873,8 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
+    let layout = layout_of(project_dir, stderr)?;
+    let project_dir = layout.root.as_path();
     let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
     if !lockfile_path.is_file() {
         let err = CliError::General(format!(
@@ -889,6 +898,7 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
         writeln!(stderr, "{err}").ok();
         err
     })?;
+    let lockfile = layout.scoped(&lockfile);
 
     if lockfile.packages.is_empty() {
         writeln!(stdout, "No dependencies to build in lockfile.")?;

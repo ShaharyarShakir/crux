@@ -1,7 +1,7 @@
 //! Crux lockfile definitions, deterministic serialization, integrity models, and verification.
 
 use crate::catalog::PackageCatalog;
-use crate::manifest::{MANIFEST_FILENAME, Manifest, ManifestError};
+use crate::manifest::ManifestError;
 use crate::package::{NameValidationError, PackageId, PackageName};
 use crate::resolver::{ResolutionError, Resolver};
 use serde::de::Visitor;
@@ -900,8 +900,7 @@ pub fn check_lockfile_sync(
 
     let lockfile = Lockfile::load_from_path(&lockfile_path)?;
 
-    let manifest_path = dir.join(MANIFEST_FILENAME);
-    if !manifest_path.is_file() {
+    let Some(root_set) = crate::project::workspace::root_set(dir)? else {
         // If no manifest is present in this directory, we only validate the lockfile schema
         return Ok(LockCheckReport {
             lockfile_path,
@@ -909,12 +908,10 @@ pub fn check_lockfile_sync(
             package_count: lockfile.package_count(),
             is_synchronized: false,
         });
-    }
-
-    let manifest = Manifest::load_from_path(&manifest_path)?;
+    };
 
     // 1. Verify that each direct dependency in manifest exists in lockfile with compatible version
-    for dep in &manifest.dependencies {
+    for (_, dep) in &root_set.roots {
         match lockfile.packages.iter().find(|p| p.name == *dep.name()) {
             None => {
                 return Err(LockError::Sync(Box::new(LockSyncError::MissingPackage {
@@ -975,11 +972,7 @@ pub fn check_lockfile_sync(
 
     let resolver = Resolver::new(catalog);
     let graph = resolver
-        .resolve_with_preferences(
-            Some(manifest.package.id()),
-            &manifest.dependencies,
-            &preferences,
-        )
+        .resolve_roots(&root_set.roots, &preferences)
         .map_err(|e| LockError::Sync(Box::new(LockSyncError::ResolutionFailed(e.to_string()))))?;
 
     let expected_lockfile = graph
