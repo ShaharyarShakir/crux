@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Workspaces:** a root `crux.toml` with `[workspace]` groups several packages as `members` (a `*` is allowed as a whole path component; `exclude` removes paths). Members inherit versions with `dep = { workspace = true }` from `[workspace.dependencies]` and can depend on each other by path. The whole workspace is resolved once and locked in a single root `crux.lock`. A root without `[project]` or `[package]` is a virtual root. See [Workspaces](docs/guides/workspaces.md).
+- `lock`, `resolve`, `build`, `install`, `integrate cmake`, `add`, `remove`, `run` and `fetch` work from the root or from a member directory. For one member, `build` and `install` process only the packages it depends on.
+
+### Limitations
+- `crux init` inside a member directory still writes a `crux.lock` there, which is ignored.
+- Ad-hoc runs (`crux run --bin`, `--sources`) ignore the workspace.
+- Targets are declared per member, so members do not share dependency builds for a `--target`.
+
+---
+
 ## [0.2.4] - 2026-12-04
 
 ### Upgrading
