@@ -9,6 +9,7 @@ use super::publish::{Exported, export};
 use super::restore::{entry_path, open_entry};
 use crate::build::BuildProfile;
 use crate::cli::CliError;
+use crate::cli::workspace::layout_of;
 use crate::core::filesystem::unique_temp_suffix;
 use crate::install::read_binary_cache_origin;
 use crate::integrate::validation::validate_installation_in;
@@ -193,14 +194,23 @@ fn push<W: Write, E: Write>(
     }
     let directory = project_dir.join(directory);
     let key = PrivateKey::load(&project_dir.join(key)).map_err(|err| fail(stderr, err))?;
-    let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    // Arguments are relative to the current directory. In a workspace the
+    // lockfile and installations are the root's.
+    let layout = layout_of(project_dir, stderr)?;
+    let root = layout.root.as_path();
+    let lockfile_path = root.join(LOCKFILE_FILENAME);
     let lockfile = Lockfile::load_from_path(&lockfile_path).map_err(|err| {
         fail(
             stderr,
             format!("cannot read '{}': {err}", lockfile_path.display()),
         )
     })?;
-    let packages: Vec<_> = lockfile
+    // Without a name, a member exports what it depends on, as `install` does.
+    let scoped = match package {
+        Some(_) => lockfile,
+        None => layout.scoped(&lockfile),
+    };
+    let packages: Vec<_> = scoped
         .packages
         .iter()
         .filter(|locked| package.is_none_or(|name| locked.name.as_str() == name))
@@ -220,7 +230,7 @@ fn push<W: Write, E: Write>(
             continue;
         }
         let installation = validate_installation_in(
-            &project_dir.join(".crux"),
+            &root.join(".crux"),
             locked.name.as_str(),
             &locked.version.to_string(),
             profile,
@@ -238,7 +248,7 @@ fn push<W: Write, E: Write>(
             skipped += 1;
             continue;
         }
-        match export(&installation, project_dir, &directory, &key) {
+        match export(&installation, root, &directory, &key) {
             Ok(exported) => {
                 let (status, key) = match &exported {
                     Exported::Written(key) => ("pushed", key),
@@ -287,7 +297,7 @@ fn verify<W: Write, E: Write>(
     stdout: &mut W,
     stderr: &mut E,
 ) -> Result<(), CliError> {
-    let mut keys = BinaryCacheConfig::load(project_dir)
+    let mut keys = BinaryCacheConfig::load(&layout_of(project_dir, stderr)?.root)
         .map_err(|err| fail(stderr, err))?
         .trusted_keys;
     for key in trusted_keys {

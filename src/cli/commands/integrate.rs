@@ -5,6 +5,7 @@ use crate::cli::CliError;
 use crate::cli::commands::target::declared_target;
 use crate::cli::commands::warn_if_not_recorded;
 use crate::cli::load_active_catalog;
+use crate::cli::workspace::layout_of;
 use crate::integrate::validation::validate_installation_in;
 use crate::integrate::{
     CMakeIntegrationGenerator, IntegrationError, collect_transitive_dependencies,
@@ -54,12 +55,12 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
     if let Some(name) = target {
         declared_target(project_dir, name, stderr)?;
     }
-    let mut state_root = project_dir.join(".crux");
-    if let Some(name) = target {
-        state_root = state_root.join("targets").join(name);
-    }
-    let manifest_path = project_dir.join(MANIFEST_FILENAME);
-    let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    // In a workspace the lockfile and installations are the root's.
+    let layout = layout_of(project_dir, stderr)?;
+    let root = layout.root.as_path();
+    let state_root = layout.deps_state_dir(target);
+    let manifest_path = root.join(MANIFEST_FILENAME);
+    let lockfile_path = root.join(LOCKFILE_FILENAME);
 
     if !manifest_path.is_file() {
         let err = CliError::General(format!(
@@ -88,8 +89,8 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
     };
 
     if locked {
-        let (catalog, _) = load_active_catalog(project_dir, stderr)?;
-        if let Err(err) = check_lockfile_sync(project_dir, &catalog) {
+        let (catalog, _) = load_active_catalog(root, stderr)?;
+        if let Err(err) = check_lockfile_sync(root, &catalog) {
             let cli_err = CliError::Integration(Box::new(IntegrationError::LockfileOutOfSync(
                 err.to_string(),
             )));
@@ -152,7 +153,11 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
         collect_transitive_dependencies(&lockfile, matched_name.as_str())
             .map_err(|e| CliError::Integration(Box::new(e)))?
     } else {
-        let mut pkgs = lockfile.packages.clone();
+        // A nested member has its own file, holding what it depends on.
+        let mut pkgs = match layout.nested_member() {
+            Some(_) => layout.scoped(&lockfile).packages,
+            None => lockfile.packages.clone(),
+        };
         pkgs.sort_by(|a, b| a.name.cmp(&b.name));
         pkgs
     };
@@ -177,9 +182,19 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
         }
     }
 
-    let mut generator = CMakeIntegrationGenerator::new(project_dir).with_profile(profile);
+    let mut generator = CMakeIntegrationGenerator::new(root).with_profile(profile);
     if let Some(name) = target {
         generator = generator.with_target(name);
+    }
+    if layout.nested_member().is_some() {
+        generator = generator
+            .with_state(layout.deps_state(target))
+            .with_output_path(
+                layout
+                    .app_state_dir(target)
+                    .join("cmake")
+                    .join("CruxDependencies.cmake"),
+            );
     }
     if let Some(path) = output {
         generator = generator.with_output_path(path);
@@ -193,10 +208,7 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
     } else if validated.len() == 1 {
         writeln!(stdout, "Integrated 1 package into CMake configuration:")?;
         let p = &validated[0];
-        let rel_dir = p
-            .install_dir
-            .strip_prefix(project_dir)
-            .unwrap_or(&p.install_dir);
+        let rel_dir = p.install_dir.strip_prefix(root).unwrap_or(&p.install_dir);
         writeln!(
             stdout,
             "  - {} {} ({})",
@@ -211,10 +223,7 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
             validated.len()
         )?;
         for p in &validated {
-            let rel_dir = p
-                .install_dir
-                .strip_prefix(project_dir)
-                .unwrap_or(&p.install_dir);
+            let rel_dir = p.install_dir.strip_prefix(root).unwrap_or(&p.install_dir);
             writeln!(
                 stdout,
                 "  - {} {} ({})",
@@ -229,6 +238,7 @@ pub(crate) fn run_integrate_cmake_for<W: Write, E: Write>(
     let include_path = result
         .output_path
         .strip_prefix(project_dir)
+        .or_else(|_| result.output_path.strip_prefix(root))
         .unwrap_or(&result.output_path);
     if include_path.is_absolute() {
         writeln!(

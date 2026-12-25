@@ -219,6 +219,8 @@ pub enum ManifestError {
     Io(io::Error),
     Toml(toml::de::Error),
     Validation(ManifestValidationError),
+    /// An invalid workspace, or a manifest that needs one.
+    Workspace(String),
 }
 
 impl fmt::Display for ManifestError {
@@ -227,6 +229,7 @@ impl fmt::Display for ManifestError {
             ManifestError::Io(err) => write!(f, "failed to read manifest file: {err}"),
             ManifestError::Toml(err) => write!(f, "failed to parse manifest TOML: {err}"),
             ManifestError::Validation(err) => write!(f, "manifest validation error: {err}"),
+            ManifestError::Workspace(err) => write!(f, "workspace error: {err}"),
         }
     }
 }
@@ -289,6 +292,9 @@ struct RawManifest {
     run: Option<RawRunSettings>,
     #[serde(default)]
     target: Option<BTreeMap<String, RawTarget>>,
+    /// Read and validated by [`crate::project::workspace`].
+    #[serde(default)]
+    workspace: Option<toml::Value>,
 }
 
 fn invalid_source(name: &str, error: impl Into<String>) -> ManifestValidationError {
@@ -644,14 +650,29 @@ impl Manifest {
     }
 
     /// Parses a manifest from a TOML string and verifies its semantic validity.
+    ///
+    /// The string has no directory, so it cannot inherit from a workspace.
     pub fn from_toml_str(content: &str) -> Result<Self, ManifestError> {
-        parse_manifest(content).map(|parsed| parsed.manifest)
+        parse_manifest_with(content, &|name| {
+            Err(ManifestError::Workspace(format!(
+                "dependency '{name}' uses 'workspace = true', but the manifest is not a \
+                 workspace member"
+            )))
+        })
+        .map(|parsed| parsed.manifest)
+    }
+
+    /// [`Manifest::from_toml_str`] for the manifest of `dir`, which may inherit
+    /// dependencies from its workspace.
+    pub(crate) fn from_toml_str_in(content: &str, dir: &Path) -> Result<Self, ManifestError> {
+        parse_manifest(content, dir).map(|parsed| parsed.manifest)
     }
 
     /// Reads and parses a manifest file from disk.
     pub fn load_from_path(path: &Path) -> Result<Self, ManifestError> {
         let content = fs::read_to_string(path).map_err(ManifestError::Io)?;
-        Self::from_toml_str(&content)
+        let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        Self::from_toml_str_in(&content, dir.unwrap_or(Path::new(".")))
     }
 
     /// Serializes the manifest into valid TOML format.
@@ -704,14 +725,25 @@ impl Manifest {
 }
 
 /// A parsed `crux.toml`: the manifest and the settings it does not carry.
-struct ParsedManifest {
-    manifest: Manifest,
+pub(crate) struct ParsedManifest {
+    pub(crate) manifest: Manifest,
     commands: ProjectCommands,
     targets: BTreeMap<String, TargetConfig>,
 }
 
-/// Parses and validates `crux.toml`.
-fn parse_manifest(content: &str) -> Result<ParsedManifest, ManifestError> {
+/// Parses and validates the `crux.toml` of `dir`.
+fn parse_manifest(content: &str, dir: &Path) -> Result<ParsedManifest, ManifestError> {
+    parse_manifest_with(content, &|name| {
+        super::workspace::inherited_dependency(dir, name)
+    })
+}
+
+/// Parses `crux.toml`, taking `{ workspace = true }` dependencies from
+/// `inherit`.
+pub(crate) fn parse_manifest_with(
+    content: &str,
+    inherit: &dyn Fn(&str) -> Result<Dependency, ManifestError>,
+) -> Result<ParsedManifest, ManifestError> {
     let raw: RawManifest = toml::from_str(content).map_err(ManifestError::Toml)?;
 
     let (raw_pkg, is_project) = match (raw.project, raw.package) {
@@ -721,6 +753,11 @@ fn parse_manifest(content: &str) -> Result<ParsedManifest, ManifestError> {
             return Err(ManifestError::Toml(serde::de::Error::custom(
                 "manifest cannot contain both [project] and [package] sections",
             )));
+        }
+        (None, None) if raw.workspace.is_some() => {
+            return Err(ManifestError::Workspace(
+                "this is a virtual workspace root, not a project; select a member".to_string(),
+            ));
         }
         (None, None) => {
             return Err(ManifestError::Toml(serde::de::Error::custom(
@@ -763,6 +800,20 @@ fn parse_manifest(content: &str) -> Result<ParsedManifest, ManifestError> {
     let mut dependencies = Vec::new();
     if let Some(raw_deps) = raw.dependencies {
         for (dep_name, dep_val) in raw_deps {
+            if let toml::Value::Table(table) = &dep_val
+                && let Some(flag) = table.get("workspace")
+            {
+                if table.len() > 1 || flag.as_bool() != Some(true) {
+                    return Err(invalid_source(
+                        &dep_name,
+                        "an inherited dependency is written as { workspace = true }, with no \
+                         other field",
+                    )
+                    .into());
+                }
+                dependencies.push(inherit(&dep_name)?);
+                continue;
+            }
             dependencies.push(parse_dependency_value(&dep_name, dep_val)?);
         }
     }
@@ -824,7 +875,7 @@ fn parse_manifest(content: &str) -> Result<ParsedManifest, ManifestError> {
 pub(crate) fn load_targets_from_str(
     content: &str,
 ) -> Result<BTreeMap<String, TargetConfig>, ManifestError> {
-    parse_manifest(content).map(|parsed| parsed.targets)
+    parse_manifest(content, Path::new(".")).map(|parsed| parsed.targets)
 }
 
 /// The targets declared by the project in `project_dir`.
@@ -832,14 +883,14 @@ pub(crate) fn load_targets(
     project_dir: &Path,
 ) -> Result<BTreeMap<String, TargetConfig>, ManifestError> {
     let content = fs::read_to_string(project_dir.join(MANIFEST_FILENAME))?;
-    parse_manifest(&content).map(|parsed| parsed.targets)
+    parse_manifest(&content, project_dir).map(|parsed| parsed.targets)
 }
 
 /// The command settings of the project in `project_dir`; none when there is no
 /// manifest, as in the scratch workspace of an ad-hoc run.
 pub(crate) fn load_project_commands(project_dir: &Path) -> Result<ProjectCommands, ManifestError> {
     match fs::read_to_string(project_dir.join(MANIFEST_FILENAME)) {
-        Ok(content) => parse_manifest(&content).map(|parsed| parsed.commands),
+        Ok(content) => parse_manifest(&content, project_dir).map(|parsed| parsed.commands),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ProjectCommands::default()),
         Err(err) => Err(ManifestError::Io(err)),
     }

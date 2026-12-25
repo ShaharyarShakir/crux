@@ -3,6 +3,7 @@
 pub mod args;
 pub mod commands;
 pub mod report;
+pub(crate) mod workspace;
 
 pub use args::*;
 pub use commands::*;
@@ -321,7 +322,15 @@ where
 
     let effective_args = crate::binary_cache::config::take_cli_options(effective_args);
 
-    let result = match parse_args(&effective_args).map(|action| match action {
+    let (selection, effective_args) = match workspace::take_selection(effective_args) {
+        Ok(taken) => taken,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            return Err(err);
+        }
+    };
+
+    let parsed = parse_args(&effective_args).map(|action| match action {
         // The long-standing per-command `-v` of `build`/`run` and the global
         // verbosity flags mean the same thing.
         Action::Build {
@@ -340,7 +349,23 @@ where
             Action::Run(run_args)
         }
         other => other,
-    }) {
+    });
+    // A command inside a workspace is run from there instead.
+    let in_workspace = parsed.as_ref().ok().and_then(|action| {
+        workspace::dispatch(
+            action,
+            &selection,
+            target.as_deref(),
+            &mut stdout,
+            &mut stderr,
+        )
+    });
+    if let Some(result) = in_workspace {
+        let _ = stderr.flush();
+        return result;
+    }
+
+    let result = match parsed {
         Ok(Action::Help) => {
             stdout.write_all(HELP_MESSAGE.as_bytes())?;
             Ok(())

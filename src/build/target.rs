@@ -80,16 +80,6 @@ pub(crate) struct TargetToolchain {
     sysroot: Option<PathBuf>,
 }
 
-/// Where the builds and installations of a project live: `.crux` for the host,
-/// `.crux/targets/<name>` for a target.
-pub(crate) fn state_dir(project_dir: &Path, target: Option<&TargetToolchain>) -> PathBuf {
-    let host = project_dir.join(".crux");
-    match target {
-        Some(target) => host.join("targets").join(&target.config.name),
-        None => host,
-    }
-}
-
 fn error(target: &str, key: &str, problem: impl std::fmt::Display) -> BuildError {
     BuildError::ToolchainDetectionFailed(format!("[target.{target}] {key}: {problem}"))
 }

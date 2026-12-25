@@ -9,6 +9,7 @@ pub mod import;
 pub mod init;
 pub mod manifest;
 pub(crate) mod targets;
+pub mod workspace;
 
 pub use build_settings::{BuildSettings, BuildSettingsError, Sanitizer};
 pub use check::{CheckError, CheckReport, check_project};
@@ -29,3 +30,4 @@ pub use manifest::{
     MANIFEST_FILENAME, Manifest, ManifestError, ManifestValidationError, ProjectLanguage,
     default_standard_for_language, is_valid_c_standard, is_valid_cpp_standard, normalize_standard,
 };
+pub use workspace::{Workspace, WorkspaceMember};

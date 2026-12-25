@@ -4,7 +4,7 @@ use crate::cli::CliError;
 use crate::cli::args::LockArgs;
 use crate::cli::commands::{build_checked_lockfile, report_checksum_changes};
 use crate::cli::load_active_catalog_with_options;
-use crate::project::manifest::{MANIFEST_FILENAME, Manifest};
+use crate::cli::workspace::{Roots, load_roots};
 use crate::registry::GitOps;
 use crate::resolution::lockfile::{
     ChecksumAudit, ChecksumFinding, FindingSeverity, LOCKFILE_FILENAME, LockError, Lockfile,
@@ -22,35 +22,12 @@ pub fn run_lock<W1: Write, W2: Write>(
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> Result<(), CliError> {
-    let manifest_path = project_dir.join(MANIFEST_FILENAME);
-    if !manifest_path.is_file() {
-        writeln!(
-            stderr,
-            "error: manifest not found at '{}'",
-            manifest_path.display()
-        )?;
-        return Err(CliError::Io(format!(
-            "manifest not found at '{}'",
-            manifest_path.display()
-        )));
-    }
-
-    let manifest = match Manifest::load_from_path(&manifest_path) {
-        Ok(m) => m,
-        Err(err) => {
-            writeln!(stderr, "{err}")?;
-            return Err(CliError::Io(err.to_string()));
-        }
-    };
+    let Roots { heading, roots } = load_roots(project_dir, stderr)?;
 
     let (catalog, note) =
         load_active_catalog_with_options(project_dir, &[], lock_args.update, stderr)?;
 
-    writeln!(
-        stdout,
-        "Resolving dependencies for '{}' ({})...",
-        manifest.package.name, manifest.package.version
-    )?;
+    writeln!(stdout, "Resolving dependencies for {heading}...")?;
     if let Some(n) = note {
         writeln!(stdout, "{n}")?;
     }
@@ -79,11 +56,7 @@ pub fn run_lock<W1: Write, W2: Write>(
 
     let resolver = Resolver::new(&catalog);
 
-    let graph = match resolver.resolve_with_preferences(
-        Some(manifest.package.id()),
-        &manifest.dependencies,
-        &preferences,
-    ) {
+    let graph = match resolver.resolve_roots(&roots, &preferences) {
         Ok(g) => g,
         Err(err) => {
             writeln!(stderr, "\nStatus: Resolution Failed")?;

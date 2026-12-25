@@ -1,6 +1,6 @@
 //! Implementation of the `crux run` command.
 
-use crate::build::target::{TargetToolchain, state_dir};
+use crate::build::target::TargetToolchain;
 use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, prepare_adhoc_build};
 use crate::cli::CliError;
 use crate::cli::args::RunArgs;
@@ -9,6 +9,7 @@ use crate::cli::commands::project_commands::{load_commands, run_custom, run_post
 use crate::cli::commands::target::select_target;
 use crate::project::config::ProjectConfig;
 use crate::project::manifest::{MANIFEST_FILENAME, ProjectLanguage};
+use crate::project::workspace::Layout;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -314,7 +315,10 @@ fn validate_executable_in(
             project_root.display()
         )
     })?;
-    let expected_build_root = state_dir(&canonical_root, target).join("build");
+    let expected_build_root = Layout::of(&canonical_root)
+        .map_err(|e| e.to_string())?
+        .app_state_dir(target.map(|t| t.config.name.as_str()))
+        .join("build");
     if !canonical_exe.starts_with(&expected_build_root) {
         return Err(format!(
             "refusing to execute '{}' because it is outside the Crux build output '{}'",

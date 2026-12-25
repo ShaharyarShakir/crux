@@ -42,6 +42,12 @@ Global options (accepted before or after the command, but before `--`):
     -q, --quiet      Suppress routine progress; errors and warnings remain
     -v, --verbose    Show more package, source, and build detail
     -vv              Also show executed commands and full tool output
+
+Workspace options (check, lock, resolve, build, run, install, add, remove and
+integrate cmake; see docs/guides/workspaces.md):
+    -p, --package <member>
+                     Act on one workspace member
+    --workspace      Act on every workspace member
 ";
 
 /// Options that apply to every command.

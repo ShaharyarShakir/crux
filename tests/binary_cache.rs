@@ -901,3 +901,81 @@ fn a_meson_package_with_a_pc_file_round_trips() {
     assert_has(&output, "mid=21");
     assert!(!consumer.join(".crux/builds/mes").exists());
 }
+
+#[test]
+fn workspace_members_share_the_cache_of_their_root() {
+    let world = World::new("workspace");
+    let workspace = |name: &str| {
+        let root = world.root.join(name);
+        write(
+            &root.join("crux.toml"),
+            "[workspace]\nmembers = [\"apps/*\"]\n",
+        );
+        for (member, dependency) in [("low", "leaf"), ("high", "mid")] {
+            write(
+                &root.join(format!("apps/{member}/crux.toml")),
+                &format!(
+                    "[project]\nname = \"{member}\"\nversion = \"0.1.0\"\nlanguage = \"c\"\n\n\
+                     [dependencies]\n{dependency} = \"1.0.0\"\n"
+                ),
+            );
+            write(
+                &root.join(format!("apps/{member}/src/main.c")),
+                &format!(
+                    "#include <stdio.h>\n#include <{dependency}.h>\n\
+                     int main(void) {{ printf(\"{member}=%d\\n\", {dependency}_value()); return 0; }}\n"
+                ),
+            );
+        }
+        world.ok(&root, "producer-home", &["lock"]);
+        root
+    };
+
+    // A member installs, records and pushes only what it depends on, with
+    // everything at the root.
+    let producer = workspace("producer");
+    let low = producer.join("apps/low");
+    world.ok(&low, "producer-home", &["install"]);
+    let records: Vec<String> = fs::read_dir(producer.join(".crux/installed/leaf/1.0.0"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains("build-record"))
+        .map(|entry| fs::read_to_string(entry.path()).unwrap())
+        .collect();
+    assert_eq!(records.len(), 1);
+    // Files naming any directory of the workspace must be refused.
+    assert_has(&records[0], &format!("\"{}\"", producer.display()));
+    let pushed = world.push(&low, &world.cache());
+    assert_has(&pushed, "[pushed] leaf 1.0.0");
+    assert_lacks(&pushed, "mid");
+    world.ok(&producer.join("apps/high"), "producer-home", &["install"]);
+    assert_has(&world.push(&producer, &world.cache()), "[pushed] mid 1.0.0");
+    assert!(!low.join(".crux").exists());
+
+    // Another workspace gets both without compiling them.
+    let consumer = workspace("consumer");
+    let home = world.trusting_home();
+    let high = consumer.join("apps/high");
+    let output = world.ok(&high, &home, &["run", "--release"]);
+    assert_has(&output, "[binary]    leaf 1.0.0");
+    assert_has(&output, "high=11");
+    assert!(origin(&consumer, "mid").is_some());
+    assert!(!consumer.join(".crux/builds").exists(), "compiled");
+    assert!(!high.join(".crux").exists());
+
+    // Settings anywhere in the workspace are refused, not only in the member.
+    write(
+        &consumer.join("planted/binary-cache.toml"),
+        &fs::read_to_string(world.root.join(&home).join("binary-cache.toml")).unwrap(),
+    );
+    let cache = world.cache();
+    for args in [
+        &["install"][..],
+        &["build"],
+        &["build", "leaf"],
+        &["cache", "verify", cache.to_str().unwrap()],
+    ] {
+        let refused = world.fails(&high, "consumer/planted", args);
+        assert_has(&refused, "inside the project");
+    }
+}

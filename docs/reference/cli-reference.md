@@ -33,6 +33,30 @@ crux build -vv
 crux -q install
 ```
 
+### Workspace Options
+
+In a [workspace](../guides/workspaces.md), `check`, `lock`, `resolve`, `build`,
+`run`, `install`, `add`, `remove` and `integrate cmake` accept:
+
+| Option | Meaning |
+| --- | --- |
+| `-p <member>`, `--package <member>` | Act on the member with that package name. |
+| `--workspace` | Act on every member. Cannot be combined with `-p`. |
+
+Without either, a command acts on the member whose directory it is run in. At a
+virtual root it acts on all members; `run`, `add` and `remove` need `-p` there.
+Outside a workspace both options are errors. They are read before `--`.
+
+| Command | In a workspace |
+| --- | --- |
+| `check` | Checks each selected member. |
+| `lock`, `lock --check` | Always cover every member and use the root `crux.lock`. |
+| `resolve` | Resolves every member; one member lists only what it depends on. |
+| `build`, `install` | Process each selected member and the packages it depends on. With a package argument, act once on that package. |
+| `run`, `add`, `remove` | Need exactly one member; `--workspace` is an error. |
+| `integrate cmake` | A member other than the root gets its own file under `.crux/members/<name>/cmake/`. |
+| `fetch`, `registry` | Use the root lockfile and configuration. |
+
 ### Standard Exit Codes
 
 | Exit Code | Classification | Meaning |

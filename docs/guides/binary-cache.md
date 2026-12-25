@@ -35,6 +35,8 @@ crux cache verify /srv/crux-cache --trusted-key "$(cat ~/keys/crux-signing.pub)"
 
 `push` writes only to a directory. Each entry is written aside and moved into place whole. An identical entry is left untouched; a different one for the same cache key is replaced. To publish over the network, upload the directory to any static HTTPS host. `push` skips local `path` packages (their contents can change) and installations that themselves came from a cache.
 
+In a [workspace](workspaces.md), `push` uses the lockfile and installations at the workspace root. Run in a member's directory it exports what that member depends on; run at a virtual root it exports everything in the lockfile. The configuration file must be outside the whole workspace.
+
 `push` refuses an installation that:
 
 - was built without a record;
