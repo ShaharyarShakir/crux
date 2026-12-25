@@ -3,8 +3,11 @@
 //!
 //! Application projects are always built with CMake, by [`crate::build::app`].
 
-use super::{BuildStep, StepExitCodes, extract_log_tail, failure_text, run_step};
+use super::{
+    BuildStep, StepExitCodes, confine, extract_log_tail, failure_text, run_step, with_hint,
+};
 use crate::build::metadata::{BuildConfiguration, BuildProfile, SelectedCompiler};
+use crate::build::sandbox::{Jail, Sandbox, check_staging};
 use crate::build::selection::{AmbientEnv, CompilerDeclarations, ToolchainSelection};
 use crate::build::target::TargetToolchain;
 use crate::build::toolchain::ToolchainInfo;
@@ -41,6 +44,8 @@ pub(crate) struct Meson {
     pub cxx_compiler: Option<PathBuf>,
     /// Set when building for a `[target.<name>]`, which is not supported yet.
     pub target: Option<Arc<TargetToolchain>>,
+    /// Set when sandboxing is on.
+    pub sandbox: Option<Arc<Sandbox>>,
 }
 
 impl Default for Meson {
@@ -50,6 +55,7 @@ impl Default for Meson {
             c_compiler: None,
             cxx_compiler: None,
             target: None,
+            sandbox: None,
         }
     }
 }
@@ -119,6 +125,21 @@ impl Meson {
     ) -> Result<StepExitCodes, BuildError> {
         let request = step.request;
         let config = &request.configuration;
+        let jail = match &self.sandbox {
+            Some(sandbox) => {
+                let mut jail = Jail::new(sandbox, &request.source_dir, step.build_dir)
+                    .map_err(BuildError::SandboxUnavailable)?;
+                jail.policy.tool(&self.bin);
+                step.selection
+                    .expose(&mut jail.policy, &request.source_dir, false);
+                for prefix in step.dependencies.prefixes() {
+                    jail.policy.read_only(prefix);
+                }
+                Some(jail)
+            }
+            None => None,
+        };
+        let jail = jail.as_ref();
 
         let mut setup = Command::new(&self.bin);
         setup
@@ -146,14 +167,14 @@ impl Meson {
         for arg in &config.meson_args {
             setup.arg(arg);
         }
-        let setup_code = self.run(setup, "setup", step.configure_log_path, step)?;
+        let setup_code = self.run(setup, "setup", step.configure_log_path, step, jail)?;
 
         let mut compile = Command::new(&self.bin);
         compile.arg("compile").arg("-C").arg(step.build_dir);
         if let Some(jobs) = config.jobs {
             compile.arg("-j").arg(jobs.to_string());
         }
-        let compile_code = self.run(compile, "compilation", step.build_log_path, step)?;
+        let compile_code = self.run(compile, "compilation", step.build_log_path, step, jail)?;
 
         Ok(StepExitCodes {
             configure: setup_code,
@@ -169,6 +190,7 @@ impl Meson {
         stage: &'static str,
         log_path: &Path,
         step: &BuildStep<'_>,
+        jail: Option<&Jail>,
     ) -> Result<i32, BuildError> {
         for key in REMOVED_VARIABLES {
             command.env_remove(key);
@@ -186,6 +208,7 @@ impl Meson {
             .apply_environment(&mut command, step.selection)?;
 
         let display = crate::core::process::describe_command(&command);
+        let mut command = confine(jail, command)?;
         let output = run_step(&mut command, log_path, &display, step.request).map_err(|e| {
             BuildError::MissingMeson(format!(
                 "failed to launch Meson {stage} at '{}': {e}",
@@ -198,7 +221,7 @@ impl Meson {
                 exit_code: output.status.code(),
                 log_path: log_path.to_path_buf(),
                 // Meson reports errors on stdout.
-                summary: extract_log_tail(&failure_text(&output), 20),
+                summary: with_hint(extract_log_tail(&failure_text(&output), 20), jail),
                 command: display,
                 build_dir: step.build_dir.to_path_buf(),
             });
@@ -232,7 +255,9 @@ impl Meson {
         &self,
         build: &BuildResult,
         staging_dir: &Path,
+        jail: Option<Jail>,
     ) -> Result<(), InstallError> {
+        let jail = jail.as_ref();
         // A relative DESTDIR would be resolved against the build directory.
         let destdir = std::path::absolute(staging_dir).map_err(InstallError::Io)?;
         let mut command = Command::new(&self.bin);
@@ -247,7 +272,7 @@ impl Meson {
             .arg("--destdir")
             .arg(&destdir);
         let display = crate::core::process::describe_command(&command);
-        let output = command.output().map_err(InstallError::Io)?;
+        let output = confine(jail, command)?.output().map_err(InstallError::Io)?;
 
         let log_path = build.logs_dir.join("install.log");
         if let Ok(mut log) = fs::File::create(&log_path) {
@@ -261,8 +286,11 @@ impl Meson {
             return Err(InstallError::MesonInstallFailed {
                 exit_code: output.status.code(),
                 log_path,
-                summary: extract_log_tail(&String::from_utf8_lossy(&text), 10),
+                summary: with_hint(extract_log_tail(&String::from_utf8_lossy(&text), 10), jail),
             });
+        }
+        if jail.is_some() {
+            check_staging(staging_dir).map_err(InstallError::SecurityViolation)?;
         }
         promote_unwrapped_prefix(staging_dir)
     }

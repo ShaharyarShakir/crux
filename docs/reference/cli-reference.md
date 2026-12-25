@@ -214,6 +214,8 @@ Options:
     --url <URL>       Use a remote archive source (requires --sha256)
     --sha256 <DIGEST> SHA-256 of the remote archive (with --url)
     --path <PATH>     Use a local package directory
+    --sandbox        Build dependencies in the build sandbox
+    --no-sandbox     Build dependencies without the sandbox
     -h, --help        Print help information
 ```
 
@@ -346,6 +348,8 @@ Options:
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --sandbox        Build dependencies in the build sandbox
+    --no-sandbox     Build dependencies without the sandbox
     --no-binary-cache
                      Build dependencies from source
     --strict-binary-cache
@@ -354,6 +358,8 @@ Options:
 ```
 
 `--target <name>` is also accepted by `crux run`, `crux install` and `crux integrate cmake`. It selects a [compilation target](../guides/target-configuration.md) by its manifest name, not by triple.
+
+`--sandbox` and `--no-sandbox` are accepted by `crux build`, `run`, `install` and `add`. They override `CRUX_SANDBOX` and the configuration, apply to dependency packages only, and cannot be combined. See [Build Sandboxing](../guides/build-sandboxing.md).
 
 **Dispatch rule**:
 - `crux build <package>` builds that package from the configured registry. It first builds and installs the package's dependencies for the profile; the package itself is only built.
@@ -407,6 +413,8 @@ Options:
     --debug          Build and run the debug configuration (default)
     --release        Build and run the release configuration
     -v, --verbose    Show verbose compiler and CMake output
+    --sandbox        Build dependencies in the build sandbox
+    --no-sandbox     Build dependencies without the sandbox
     -h, --help       Print help information
 
 Arguments:
@@ -448,6 +456,8 @@ Options:
     --profile <name> Build profile: 'debug' or 'release' (defaults to 'release')
     --force          Force reinstall even if already installed with matching fingerprint
     --locked         Require exact synchronization with crux.lock; fails if lockfile missing or modified
+    --sandbox        Build dependencies in the build sandbox
+    --no-sandbox     Build dependencies without the sandbox
     --no-binary-cache
                      Build from source
     --strict-binary-cache
@@ -530,6 +540,7 @@ Options:
 | `CRUX_REGISTRY_PATH` | Direct override path to an active Git package registry | Unset |
 | `CRUX_OFFICIAL_REGISTRY_URL` | Git URL or local checkout used to bootstrap the official registry (useful for mirrors/offline setups) | `https://github.com/ShaharyarShakir/crux.git` |
 | `CRUX_OFFLINE` | When set to `1`, `true`, `yes`, or `on`, prevents network bootstrap. Crux uses an existing configured/cached registry or fails with an actionable diagnostic. | Unset |
+| `CRUX_SANDBOX` | `on`/`1`/`true`/`yes` or `off`/`0`/`false`/`no`: whether dependencies are built in the [build sandbox](../guides/build-sandboxing.md) | Configuration, else off |
 | `CC` | Explicit C compiler executable for checks and application builds | Detected (`gcc`, `cc`, `clang`) |
 | `CXX` | Explicit C++ compiler executable for checks and application builds | Detected (`g++`, `c++`, `clang++`) |
 | `NO_COLOR`, `CLICOLOR_FORCE` | Color policy (see `--color`) | Unset |
@@ -609,6 +620,10 @@ checksum = "sha256:a25124e41c15c290b214c4dec588385153c91b47198dbacda6babce27edc4
 ### `config.toml` (Crux Global Configuration)
 Located at `~/.crux/config.toml`:
 ```toml
+# Optional: build dependencies in the sandbox. A project's .crux/config.toml
+# may also set "on", but cannot turn the sandbox off.
+sandbox = "on"
+
 [registries.default]
 url = "https://github.com/ShaharyarShakir/crux-registry.git"
 path = "/home/user/.crux/registries/default"

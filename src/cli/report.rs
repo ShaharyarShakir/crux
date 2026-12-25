@@ -155,6 +155,10 @@ pub fn build_failure_diagnostic(err: &BuildError, package: &str) -> Option<Diagn
             "inspect the build directory or the complete log at {}",
             log_path.display()
         ));
+    if summary.ends_with(crate::build::sandbox::FAILURE_HINT) {
+        let hint = crate::build::sandbox::FAILURE_HINT.trim_start_matches("hint: ");
+        diagnostic = diagnostic.help(hint);
+    }
     if ui::verbosity() < ui::Verbosity::VeryVerbose {
         diagnostic = diagnostic.help(format!(
             "re-run with -vv to stream {output_name} and compiler output live"

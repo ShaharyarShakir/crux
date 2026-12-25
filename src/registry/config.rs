@@ -32,6 +32,10 @@ pub const OFFICIAL_REGISTRY_DIR_NAME: &str = "official";
 pub struct CruxConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_dir: Option<PathBuf>,
+    /// `"on"` sandboxes dependency builds. A project's configuration can only
+    /// turn it on; see [`crate::cli::sandbox`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
     #[serde(default)]
     pub registries: BTreeMap<String, RegistryConfig>,
 }

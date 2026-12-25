@@ -979,3 +979,72 @@ fn workspace_members_share_the_cache_of_their_root() {
         assert_has(&refused, "inside the project");
     }
 }
+
+/// Whether `bwrap` works here. `CRUX_REQUIRE_SANDBOX_TESTS` makes it a must.
+fn sandbox_available(test: &str) -> bool {
+    let works = Command::new("bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "true"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !works {
+        assert!(
+            std::env::var_os("CRUX_REQUIRE_SANDBOX_TESTS").is_none(),
+            "{test}: bwrap cannot start a sandbox"
+        );
+        eprintln!("SKIPPED {test}: bwrap cannot start a sandbox");
+    }
+    works
+}
+
+#[test]
+fn sandboxed_and_unsandboxed_builds_do_not_share_entries() {
+    if !sandbox_available("sandboxed_and_unsandboxed_builds_do_not_share_entries") {
+        return;
+    }
+    let world = World::new("sandbox");
+    let home = world.trusting_home();
+    world.publish();
+
+    // Entries built without the sandbox are not used with it.
+    let consumer = world.project("consumer");
+    world.ok(&consumer, &home, &["install", "--sandbox"]);
+    assert!(origin(&consumer, "leaf").is_none());
+    assert!(origin(&consumer, "mid").is_none());
+
+    // Entries built with it are, and only with it.
+    let producer = world.project("sandboxed-producer");
+    world.ok(&producer, "producer-home", &["install", "--sandbox"]);
+    let sandboxed = world.root.join("sandboxed-cache");
+    fs::create_dir_all(&sandboxed).unwrap();
+    assert_has(&world.push(&producer, &sandboxed), "[pushed] mid 1.0.0");
+    let home = world.consumer_home(
+        "sandboxed-home",
+        &[sandboxed.to_str().unwrap()],
+        &world.public_key,
+    );
+    let consumer = world.project("sandboxed-consumer");
+    let output = world.ok(&consumer, &home, &["run", "--release", "--sandbox"]);
+    assert_has(&output, "[binary]    mid 1.0.0");
+    assert_has(&output, "mid=11");
+    assert!(!consumer.join(".crux/builds").exists(), "compiled");
+    let plain = world.project("plain-consumer");
+    world.ok(&plain, &home, &["install", "--no-sandbox"]);
+    assert!(origin(&plain, "mid").is_none());
+
+    // An unusable sandbox stops the command, whatever the cache holds.
+    let tools = world.root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    write(&tools.join("bwrap"), "#!/bin/sh\nexit 1\n");
+    fs::set_permissions(tools.join("bwrap"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let blocked = world.project("blocked-consumer");
+    let output = world.run_env(
+        &blocked,
+        &home,
+        &["install", "--sandbox"],
+        &[("PATH", path.as_str())],
+    );
+    assert!(!output.status.success(), "{}", text(&output));
+    assert_has(&text(&output), "cannot start a sandbox");
+    assert!(!blocked.join(".crux/installed").exists());
+}

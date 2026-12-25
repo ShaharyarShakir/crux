@@ -10,6 +10,7 @@
 
 use super::BuildError;
 use super::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolchain};
+use super::sandbox::Policy;
 use super::target::{TargetCompiler, TargetToolchain};
 use crate::project::manifest::ProjectLanguage;
 use std::collections::BTreeMap;
@@ -339,6 +340,43 @@ impl ToolchainSelection {
     /// Whether a toolchain file may choose the compilers.
     pub(crate) fn uses_toolchain_file(&self) -> bool {
         self.toolchain_file.is_some()
+    }
+
+    /// Makes what this selection runs and reads visible to a sandboxed step.
+    /// `declared_by_package` says the toolchain file is named by the package's
+    /// own options, which must not make files of this machine visible.
+    pub(crate) fn expose(&self, policy: &mut Policy, source_dir: &Path, declared_by_package: bool) {
+        for compiler in [&self.c, &self.cxx]
+            .into_iter()
+            .filter_map(|choice| choice.compiler.as_ref())
+        {
+            policy.tool(&compiler.path);
+            // `ccache gcc`
+            for arg in compiler.args.iter().filter(|a| !a.starts_with('-')) {
+                policy.tool(Path::new(arg));
+            }
+        }
+        for (value, _) in self.search_paths.values() {
+            if let Some(value) = value {
+                policy.search_path(value);
+            }
+        }
+        if let Some(target) = &self.target {
+            target.expose(policy);
+        }
+        if let Some(file) = self
+            .toolchain_file
+            .as_ref()
+            .filter(|_| !declared_by_package)
+        {
+            let (files, variables) = super::toolchain_file::referenced(file, source_dir);
+            for file in files {
+                policy.read_only(&file);
+            }
+            for name in variables {
+                policy.inherit(name);
+            }
+        }
     }
 
     /// Fingerprint inputs for the contents of the toolchain file in use, a

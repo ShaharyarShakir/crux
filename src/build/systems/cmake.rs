@@ -3,8 +3,11 @@
 //!
 //! Application projects are built by [`crate::build::app`], not by this adapter.
 
-use super::{BuildStep, StepExitCodes, extract_log_tail, failure_text, run_step};
+use super::{
+    BuildStep, StepExitCodes, confine, extract_log_tail, failure_text, run_step, with_hint,
+};
 use crate::build::metadata::{BuildConfiguration, SelectedCompiler, SelectedToolchain};
+use crate::build::sandbox::{Jail, Sandbox, check_staging};
 use crate::build::selection::{
     AmbientEnv, CompilerDeclarations, ToolchainSelection, same_compiler,
 };
@@ -32,6 +35,8 @@ pub(crate) struct CMake {
     pub cxx_compiler: Option<PathBuf>,
     /// Set when building for a `[target.<name>]`.
     pub target: Option<Arc<TargetToolchain>>,
+    /// Set when sandboxing is on.
+    pub sandbox: Option<Arc<Sandbox>>,
 }
 
 impl Default for CMake {
@@ -41,6 +46,7 @@ impl Default for CMake {
             c_compiler: None,
             cxx_compiler: None,
             target: None,
+            sandbox: None,
         }
     }
 }
@@ -109,6 +115,15 @@ impl CMake {
         }
         let definition =
             |name: &'static str| definition(&config.cmake_args, name).map(|value| (name, value));
+        // Crux runs a compiler named this way to identify it, outside any
+        // sandbox, so a package's choice of program is not accepted.
+        if self.sandbox.is_some()
+            && let Some((variable, _)) = definition(C_COMPILER).or_else(|| definition(CXX_COMPILER))
+        {
+            return Err(BuildError::InvalidConfiguration(format!(
+                "the package definition sets {variable}, which is not allowed in a sandboxed build"
+            )));
+        }
         let selection = match &self.target {
             Some(target) => ToolchainSelection::for_target(target.clone()),
             None => ToolchainSelection::resolve(
@@ -153,6 +168,11 @@ impl CMake {
         if let Some(recorded) = recorded {
             return selection.differs_from(recorded);
         }
+        // A sandboxed tree is always reset, and what its package wrote into it
+        // must not name a program for Crux to run.
+        if self.sandbox.is_some() {
+            return false;
+        }
         let current = selection.record();
         let tree = CMakeTree::read(build_dir);
         let compiler_differs = [
@@ -175,6 +195,10 @@ impl CMake {
         selection: &ToolchainSelection,
         build_dir: &Path,
     ) -> bool {
+        // A sandboxed package can have written anything into its tree.
+        if self.sandbox.is_some() {
+            return true;
+        }
         let tree = CMakeTree::read(build_dir);
         [(C_COMPILER, &selection.c), (CXX_COMPILER, &selection.cxx)]
             .into_iter()
@@ -201,6 +225,26 @@ impl CMake {
             build_log_path,
         } = step;
 
+        // Written before the sandbox is assembled, which shows only files
+        // that exist by then.
+        let generated_toolchain = match &self.target {
+            Some(target) => {
+                let file = build_dir.with_file_name("crux-toolchain.cmake");
+                crate::core::filesystem::write_atomically(
+                    &file,
+                    target.toolchain_file()?.as_bytes(),
+                )?;
+                Some(file)
+            }
+            None => None,
+        };
+
+        let jail = match &self.sandbox {
+            Some(sandbox) => Some(self.jail(sandbox, step)?),
+            None => None,
+        };
+        let jail = jail.as_ref();
+
         // Configure
         let mut configure_cmd = Command::new(&self.bin);
         configure_cmd.arg("-S").arg(&request.source_dir);
@@ -220,11 +264,9 @@ impl CMake {
 
         configure_cmd.args(compiler_arguments(selection));
 
-        if let Some(target) = &self.target {
-            let file = build_dir.with_file_name("crux-toolchain.cmake");
-            crate::core::filesystem::write_atomically(&file, target.toolchain_file()?.as_bytes())?;
+        if let (Some(target), Some(file)) = (&self.target, &generated_toolchain) {
             let mut argument = OsString::from(format!("-D{TOOLCHAIN_FILE}="));
-            argument.push(&file);
+            argument.push(file);
             configure_cmd.arg(argument);
             let empty = build_dir.with_file_name("no-system-root");
             if let Some(argument) = target.find_root_argument(dependencies.prefixes(), &empty) {
@@ -254,6 +296,7 @@ impl CMake {
         dependencies.apply_environment(&mut configure_cmd, selection)?;
 
         let configure_command = crate::core::process::describe_command(&configure_cmd);
+        let mut configure_cmd = confine(jail, configure_cmd)?;
         let configure_output = run_step(
             &mut configure_cmd,
             configure_log_path,
@@ -271,7 +314,7 @@ impl CMake {
             return Err(BuildError::ConfigureFailed {
                 exit_code: configure_output.status.code(),
                 log_path: configure_log_path.to_path_buf(),
-                summary: extract_log_tail(&failure_text(&configure_output), 20),
+                summary: with_hint(extract_log_tail(&failure_text(&configure_output), 20), jail),
                 command: configure_command,
                 build_dir: build_dir.to_path_buf(),
             });
@@ -292,6 +335,7 @@ impl CMake {
         }
 
         let build_command = crate::core::process::describe_command(&build_cmd);
+        let mut build_cmd = confine(jail, build_cmd)?;
         let build_output = run_step(&mut build_cmd, build_log_path, &build_command, request)
             .map_err(|e| {
                 BuildError::MissingCMake(format!(
@@ -304,7 +348,7 @@ impl CMake {
             return Err(BuildError::BuildFailed {
                 exit_code: build_output.status.code(),
                 log_path: build_log_path.to_path_buf(),
-                summary: extract_log_tail(&failure_text(&build_output), 20),
+                summary: with_hint(extract_log_tail(&failure_text(&build_output), 20), jail),
                 command: build_command,
                 build_dir: build_dir.to_path_buf(),
             });
@@ -314,6 +358,22 @@ impl CMake {
             configure: configure_output.status.code().unwrap_or(0),
             build: build_output.status.code().unwrap_or(0),
         })
+    }
+
+    fn jail(&self, sandbox: &Sandbox, step: &BuildStep<'_>) -> Result<Jail, BuildError> {
+        let request = step.request;
+        let mut jail = Jail::new(sandbox, &request.source_dir, step.build_dir)
+            .map_err(BuildError::SandboxUnavailable)?;
+        jail.policy.tool(&self.bin);
+        step.selection.expose(
+            &mut jail.policy,
+            &request.source_dir,
+            definition(&request.configuration.cmake_args, TOOLCHAIN_FILE).is_some(),
+        );
+        for prefix in step.dependencies.prefixes() {
+            jail.policy.read_only(prefix);
+        }
+        Ok(jail)
     }
 
     /// CMake internals, generator files and intermediate objects.
@@ -343,14 +403,20 @@ impl CMake {
         &self,
         build: &BuildResult,
         staging_dir: &Path,
+        jail: Option<Jail>,
     ) -> Result<(), InstallError> {
+        let jail = jail.as_ref();
         // Check if cmake_install.cmake contains absolute destination targets (like zlib's /usr/local/lib)
         let cmake_install_script = build.build_dir.join("cmake_install.cmake");
-        let has_absolute_dest = if let Ok(content) = fs::read_to_string(&cmake_install_script) {
-            content.contains("CMAKE_ABSOLUTE_DESTINATION_FILES")
-        } else {
-            false
-        };
+        // A sandboxed package could have left a pipe or a link to a device here.
+        let readable = jail.is_none()
+            || fs::symlink_metadata(&cmake_install_script).is_ok_and(|m| m.is_file());
+        let has_absolute_dest =
+            if readable && let Ok(content) = fs::read_to_string(&cmake_install_script) {
+                content.contains("CMAKE_ABSOLUTE_DESTINATION_FILES")
+            } else {
+                false
+            };
 
         // Run `cmake --install <build_dir> ...`
         let mut cmd = Command::new(&self.bin);
@@ -363,7 +429,7 @@ impl CMake {
         }
         cmd.arg("--config").arg(build.profile.as_cmake_build_type());
 
-        let output = cmd.output().map_err(InstallError::Io)?;
+        let output = confine(jail, cmd)?.output().map_err(InstallError::Io)?;
 
         // Write install log to the build's logs directory
         let install_log_path = build.logs_dir.join("install.log");
@@ -405,12 +471,15 @@ impl CMake {
             return Err(InstallError::CMakeExecutionFailed {
                 exit_code: output.status.code(),
                 log_path: install_log_path,
-                summary: summary_str,
+                summary: with_hint(summary_str, jail),
             });
         }
 
         // If absolute destinations were used, promote usr/local or usr contents up to staging_dir
         if has_absolute_dest {
+            if jail.is_some() {
+                check_staging(staging_dir).map_err(InstallError::SecurityViolation)?;
+            }
             promote_unwrapped_prefix(staging_dir)?;
         }
         Ok(())

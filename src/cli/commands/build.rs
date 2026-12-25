@@ -378,8 +378,12 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
         Some(catalog) => catalog,
         None => load_catalog_for_dependency_edits(root, &[], stderr)?.0,
     };
+    let sandbox = crate::cli::sandbox::resolve(root, stderr)?;
     let environment = EnvironmentCheck {
-        engine: CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone()),
+        sandboxed: sandbox.is_some(),
+        engine: CMakeBuildEngine::new(state_root.join("builds"))
+            .with_target(target.clone())
+            .with_sandbox(sandbox),
         catalog: &catalog,
     };
 
@@ -557,6 +561,7 @@ enum PackageState {
 struct EnvironmentCheck<'a> {
     engine: CMakeBuildEngine,
     catalog: &'a ActiveCatalog,
+    sandboxed: bool,
 }
 
 impl EnvironmentCheck<'_> {
@@ -593,7 +598,9 @@ impl EnvironmentCheck<'_> {
             // Only an installation this project built can be verified as a
             // cache hit. Any other is left alone, as before.
             let built_here = self.build_metadata_path(&id, installation).is_file();
-            return if built_here {
+            // A sandboxed build never reuses an installation that cannot be
+            // shown to be sandboxed.
+            return if built_here || self.sandboxed {
                 PackageState::EnvironmentUnrecorded
             } else {
                 PackageState::UpToDate
@@ -730,7 +737,10 @@ fn run_package_build<W: Write, E: Write>(
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
     let state_root = layout.deps_state_dir(target.as_ref().map(|t| t.config.name.as_str()));
-    let build_engine = CMakeBuildEngine::new(state_root.join("builds")).with_target(target.clone());
+    let sandbox = crate::cli::sandbox::resolve(project_dir, stderr)?;
+    let build_engine = CMakeBuildEngine::new(state_root.join("builds"))
+        .with_target(target.clone())
+        .with_sandbox(sandbox.clone());
 
     let (catalog, reg_note) = match load_active_catalog(project_dir, stderr) {
         Ok(pair) => pair,
@@ -810,7 +820,8 @@ fn run_package_build<W: Write, E: Write>(
         };
         let closure = DefinitionClosure::collect(&id, &catalog, lockfile.as_ref())?;
         let install_engine =
-            CMakeInstallEngine::new(state_root.join("installed"), state_root.join("staging"));
+            CMakeInstallEngine::new(state_root.join("installed"), state_root.join("staging"))
+                .with_sandbox(sandbox);
         let binary_cache = Session::load(project_dir, stderr)?;
         let installer = PackageInstaller {
             project_dir,
@@ -949,11 +960,13 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
     let builds_root = project_dir.join(".crux").join("builds");
-    let build_engine = CMakeBuildEngine::new(&builds_root);
+    let sandbox = crate::cli::sandbox::resolve(project_dir, stderr)?;
+    let build_engine = CMakeBuildEngine::new(&builds_root).with_sandbox(sandbox.clone());
     let install_engine = CMakeInstallEngine::new(
         project_dir.join(".crux").join("installed"),
         project_dir.join(".crux").join("staging"),
-    );
+    )
+    .with_sandbox(sandbox);
 
     let (catalog, reg_note) = match load_active_catalog(project_dir, stderr) {
         Ok(pair) => pair,

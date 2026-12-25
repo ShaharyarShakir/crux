@@ -159,6 +159,8 @@ Options:
     --force          Force reinstall even if already installed with matching fingerprint
     --locked         Require exact match with crux.lock
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
+    --no-sandbox     Do not sandbox dependency builds
     --no-binary-cache      Build dependencies from source
     --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
@@ -182,6 +184,8 @@ Options:
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
+    --no-sandbox     Do not sandbox dependency builds
     --no-binary-cache      Build dependencies from source
     --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
@@ -318,6 +322,8 @@ Options:
     --release        Build and run the release configuration
     -v, --verbose    Show verbose compiler and CMake output
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
+    --no-sandbox     Do not sandbox dependency builds
     -h, --help       Print help information
 
 Arguments:
@@ -356,6 +362,8 @@ Options:
     --url <URL>          Use a remote archive source (requires --sha256)
     --sha256 <DIGEST>    SHA-256 of the remote archive (with --url)
     --path <PATH>        Use a local package directory
+    --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
+    --no-sandbox     Do not sandbox dependency builds
     -h, --help           Print help information
 
 Examples:

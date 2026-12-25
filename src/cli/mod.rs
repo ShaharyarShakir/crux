@@ -3,6 +3,7 @@
 pub mod args;
 pub mod commands;
 pub mod report;
+pub(crate) mod sandbox;
 pub(crate) mod workspace;
 
 pub use args::*;
@@ -319,6 +320,16 @@ where
             return Err(err);
         }
     };
+
+    let (sandbox_flag, effective_args) = match sandbox::take_sandbox_flags(effective_args) {
+        Ok(taken) => taken,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            return Err(err);
+        }
+    };
+    // Held until the command ends, in a workspace for every member.
+    let _sandbox = sandbox::set_flag(sandbox_flag);
 
     let effective_args = crate::binary_cache::config::take_cli_options(effective_args);
 

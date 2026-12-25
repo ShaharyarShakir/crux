@@ -17,24 +17,29 @@ Security in Crux is designed around **defense-in-depth**, **least-surprise execu
 ## 2. Process Privileges & Sandbox Reality
 
 > [!CAUTION]
-> **No OS-Level Sandbox in v0.2.4**: Crux does **not** execute CMake, compilers, or build scripts inside an isolated container, namespace, or seccomp jail. External processes run with the full ambient privileges of the user executing `crux`. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages: their build trees can still execute external build tools with ambient privileges. Validate and trust any direct source before building it, or run Crux inside your own isolated environment.
+> **The build sandbox is off by default.** Without it, CMake, Meson, compilers and build scripts run with the full ambient privileges of the user executing `crux`. This applies to **untrusted direct sources** (Git, archive, and local-path dependencies) as well as registry packages. Turn the sandbox on, or validate and trust a source before building it.
 
-### Current Execution Model
-When `crux build` or `crux install` is invoked:
-1. Crux invokes CMake (`cmake -B <build_dir> -S <source_dir>`) and the compiler toolchain directly via `std::process::Command`.
-2. Any `CMakeLists.txt` file or custom build command executed by CMake runs with the permissions of the current user.
-3. CMake scripts have unrestricted access to the user's filesystem, network, and environment variables within the constraints of the host operating system.
+### Default Execution Model
+When `crux build` or `crux install` is invoked without the sandbox:
+1. Crux invokes CMake or Meson and the compiler toolchain directly via `std::process::Command`.
+2. Any build script of a dependency runs with the permissions of the current user.
+3. Build scripts have the user's access to the filesystem, network and environment variables.
+
+### Optional Build Sandbox
+`--sandbox`, `CRUX_SANDBOX=on` or `sandbox = "on"` in the user configuration confine the configure, compile and install steps of **dependency packages** (`bubblewrap` on Linux, `sandbox-exec` on macOS). A confined step has no network, cannot read the home directory (except the tool and search paths the user selected), cannot write outside its build and staging directories and a private source copy, and receives an allowlist of environment variables. If the sandbox cannot start, the build fails. A project cannot turn it off.
+
+It does **not** protect against:
+- **A shared kernel.** A kernel or `bwrap` vulnerability can be used to escape. There is no system call filter and no resource limit.
+- **The application build.** Your application's build, `post_build` and `[run]` are not sandboxed, and they load the CMake files, headers and libraries dependencies installed. A dependency that is hostile can still act when you build or run your application.
+- **Builds where it is off**, which is the default.
+
+The macOS profile is untested on macOS. See [Build Sandboxing](../guides/build-sandboxing.md) for the exact policy and all limitations.
 
 ### Mitigations in Crux
 Crux enforces strict subprocess safeguards:
 - **Zero Shell Interpolation**: All subprocesses (`cmake`, `git`, compiler invocations) are launched strictly with discrete argument arrays (`Command::arg`, `Command::args`). Crux **never** invokes shell wrappers (`sh -c`, `bash -c`, or `cmd.exe /C`), eliminating shell injection and metacharacter expansion vulnerabilities.
 - **Confinement of Working Directories**: Every subprocess is bound to an explicit working directory (`Command::current_dir`), preventing accidental execution or file creation in the user's current directory.
 - **Path Escaping in Integration Scripts**: Generated integration scripts (`.crux/cmake/CruxDependencies.cmake`) escape all embedded paths (quotes, semicolons, dollar signs) and reject embedded newlines or null bytes to prevent CMake code injection.
-
-### Planned Hardening (Post-v0.2.1)
-Future milestones plan optional containerized or namespaced build isolation:
-- Linux: `bubblewrap` (`bwrap`) or user namespace isolation with read-only root filesystems and disabled network access during compilation.
-- macOS: `sandbox-exec` profiles.
 
 ---
 
@@ -81,10 +86,10 @@ flowchart TD
 | **User Manifest (`crux.toml`)** | Local User Trust | Validated with strict TOML schema; invalid names, versions, or constraints cause immediate hard exit without execution. |
 | **Lockfile (`crux.lock`)** | Local User / Repo Trust | Canonical TOML serialization with byte-for-byte reproducibility; sync checks detect tampering or manifest drift. |
 | **Git Registries** | Semi-Trusted Index | Cloned via explicit `git clone` arguments; manifests validated against strict schemas before acceptance; malicious paths rejected. |
-| **Direct Sources (Git / archive / local path)** | Untrusted Code & Data | Argv-only Git execution with null stdin and timeouts, immutable locked commits, HTTPS-only archives with SHA-256 before extraction, real deterministic tree digests, symlink-escape validation, and conflict/cycle checks. Build tools still run with ambient privileges. |
+| **Direct Sources (Git / archive / local path)** | Untrusted Code & Data | Argv-only Git execution with null stdin and timeouts, immutable locked commits, HTTPS-only archives with SHA-256 before extraction, real deterministic tree digests, symlink-escape validation, and conflict/cycle checks. Build tools run with ambient privileges unless the build sandbox is on. |
 | **HTTPS Downloads** | Untrusted Transport | HTTPS required (plain HTTP rejected); exact SHA-256 digest verified prior to cache storage or extraction; hash mismatch aborts and removes temporary file. |
 | **Source Archives** | Untrusted Data | Decompression bomb limits (size, count, ratio); Zip Slip path traversal checks; symlink escape jail. |
-| **CMake Build Scripts** | Code Execution Boundary | Runs with ambient user privileges; relies on trusted registry curation and user review. |
+| **CMake Build Scripts** | Code Execution Boundary | Runs with ambient user privileges unless the optional build sandbox is on; relies on trusted registry curation and user review. |
 
 ---
 
@@ -100,10 +105,10 @@ Direct Git, archive, and local-path dependencies pass through the same resolver,
 - **Direct/path tree symlink-escape validation**: symlinks resolving outside the validated source root are rejected before hashing, copying, or building.
 - **Conflict and cycle checks**: a package name may come from the registry or from one direct source, never both. Registry-vs-direct and direct-vs-direct identity conflicts, and direct-source dependency cycles, are rejected during validation and resolution.
 - **Git transport policy**: dependency URLs must use `https://`, `ssh://`, SCP-style `user@host:path`, `file://`, or a local path. Plain `http://`/`git://`, remote-helper transports (`ext::`, `fd::`, …), and embedded credentials are rejected. Registry URLs (`crux registry add`) follow the same transport policy but may embed credentials, which are always redacted from diagnostics. Every Git subprocess also runs with `GIT_ALLOW_PROTOCOL=https:ssh:file`, so Git refuses other transports even through redirects, and URLs are passed after `--` so they can never be parsed as options.
-- **Bounded Git and build subprocesses**: Git and build tools run with hard timeouts covering the whole lifecycle. On timeout the process **and its descendants** (for example `git-remote-https`, `ssh`, or compilers) are terminated with `SIGKILL` and reaped; descendants are found through `/proc` on Linux. Output pipes are drained continuously and readers get a bounded grace period, so a lingering process holding a pipe cannot hang Crux. Source-acquisition Git commands never prompt (`GIT_TERMINAL_PROMPT=0`); the explicit `crux registry add` and `crux registry update` commands may still prompt for credentials.
+- **Bounded Git subprocesses**: Git runs with hard timeouts covering the whole lifecycle. Package configure, compile and install steps have no timeout. On timeout the process **and its descendants** (for example `git-remote-https`, `ssh`, or compilers) are terminated with `SIGKILL` and reaped; descendants are found through `/proc` on Linux. Output pipes are drained continuously and readers get a bounded grace period, so a lingering process holding a pipe cannot hang Crux. Source-acquisition Git commands never prompt (`GIT_TERMINAL_PROMPT=0`); the explicit `crux registry add` and `crux registry update` commands may still prompt for credentials.
 
 > [!WARNING]
-> These controls protect acquisition and source-tree integrity. **Untrusted direct sources still execute external build tools (CMake and compilers) with ambient user privileges.** v0.2.1 includes no OS sandbox for direct sources; build only sources you trust, or run Crux inside your own isolated environment.
+> These controls protect acquisition and source-tree integrity. **By default, untrusted direct sources execute external build tools (CMake, Meson and compilers) with ambient user privileges.** Turn on the [build sandbox](../guides/build-sandboxing.md), build only sources you trust, or run Crux inside your own isolated environment.
 
 ---
 
@@ -234,9 +239,9 @@ The `[build]` table in `crux.toml` is user-authored configuration for the applic
 
 ## 9. Project Commands (`post_build`, `[run]`)
 
-`[build] post_build` and `[run] command` are **arbitrary code execution** by design. `crux build` runs `post_build`; `crux run` runs both. They have your user's privileges and environment, and no sandbox.
+`[build] post_build` and `[run] command` are **arbitrary code execution** by design. `crux build` runs `post_build`; `crux run` runs both. They have your user's privileges and environment, and are never sandboxed, even with `--sandbox`.
 
-- **No new trust boundary.** Building an untrusted project already executes code it controls: compiler flags can load plugins, and its dependencies' CMake and Meson scripts run arbitrary commands. These settings make that more direct. There is therefore no confirmation prompt or trust store. Treat `crux build` like running `make` on that project.
+- **No new trust boundary.** Building an untrusted project already executes code it controls: compiler flags can load plugins, and its dependencies' CMake and Meson scripts run arbitrary commands (confined only when the build sandbox is on). These settings make that more direct. There is therefore no confirmation prompt or trust store. Treat `crux build` like running `make` on that project.
 - **Root project only.** Dependencies are built from `package.toml`; a dependency's `crux.toml` commands are never run.
 - **Visible.** Each command is printed to stderr before it starts, including with `--quiet`.
 - **No implicit shell.** Arguments are passed as an array; placeholder values are substituted into a single argument and are not re-interpreted.

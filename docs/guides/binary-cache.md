@@ -76,7 +76,7 @@ strict = false
 
 ## What has to match
 
-An entry is used only when the cache key is equal. The key combines the package's build fingerprint (name, version, source digest, profile, build system and compiler versions, flags, dependencies) with what a fingerprint made for one machine leaves out: operating system, CPU architecture, C library, C++ standard library, compiler target triples and predefined macros, linker and assembler versions, and compiler-related environment variables such as `CPATH` and `NIX_CFLAGS_COMPILE`. A difference means a source build.
+An entry is used only when the cache key is equal. The key combines the package's build fingerprint (name, version, source digest, profile, build system and compiler versions, flags, dependencies, and whether the build was [sandboxed](build-sandboxing.md)) with what a fingerprint made for one machine leaves out: operating system, CPU architecture, C library, C++ standard library, compiler target triples and predefined macros, linker and assembler versions, and compiler-related environment variables such as `CPATH` and `NIX_CFLAGS_COMPILE`. A difference means a source build.
 
 Limitations:
 

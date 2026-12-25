@@ -15,6 +15,7 @@ Task-oriented instructions for installing Crux, getting started, and using the o
 - [Terminal Output, Diagnostics & Verbosity](guides/terminal-output.md)
 - [Build Configuration: Compiler Flags, Linker Flags & Sanitizers](guides/build-configuration.md)
 - [Compilation Targets](guides/target-configuration.md)
+- [Build Sandboxing](guides/build-sandboxing.md)
 - [Workspaces](guides/workspaces.md)
 - [Official Package Catalog](guides/official-package-catalog.md)
 - [Binary Artifact Cache](guides/binary-cache.md)

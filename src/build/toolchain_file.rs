@@ -77,6 +77,38 @@ pub(crate) fn fingerprint_fields(
     fields
 }
 
+/// The files a toolchain file consists of, as [`fingerprint_fields`] follows
+/// them, and the environment variables they name.
+pub(crate) fn referenced(declared: &OsStr, source_dir: &Path) -> (Vec<PathBuf>, BTreeSet<String>) {
+    let mut files = Vec::new();
+    let mut variables = BTreeSet::new();
+    let declared = Path::new(declared);
+    let mut pending = vec![source_dir.join(declared)];
+    while let Some(path) = pending.pop() {
+        if files.len() >= MAXIMUM_FILES || files.contains(&path) {
+            continue;
+        }
+        let Ok(content) = fs::read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&content);
+        for rest in text.split("$ENV{").skip(1) {
+            if let Some((name, _)) = rest.split_once('}') {
+                variables.insert(name.to_string());
+            }
+        }
+        let list_dir = path.parent().unwrap_or(Path::new("/"));
+        let environment = |name: &str| std::env::var(name).ok();
+        pending.extend(
+            include_arguments(&text).iter().filter_map(|argument| {
+                resolve_include(argument, list_dir, source_dir, &environment)
+            }),
+        );
+        files.push(path);
+    }
+    (files, variables)
+}
+
 /// The first argument of every `include()` command. Comments and quoted
 /// strings are skipped, and arguments may start on a later line.
 fn include_arguments(text: &str) -> Vec<String> {
