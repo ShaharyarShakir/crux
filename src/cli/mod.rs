@@ -320,6 +320,8 @@ where
         }
     };
 
+    let effective_args = crate::binary_cache::config::take_cli_options(effective_args);
+
     let (selection, effective_args) = match workspace::take_selection(effective_args) {
         Ok(taken) => taken,
         Err(err) => {
@@ -550,6 +552,10 @@ where
         }
         Ok(Action::Toolchain(toolchain_args)) => {
             run_toolchain(&toolchain_args, &mut stdout, &mut stderr)
+        }
+        Ok(Action::Cache(action)) => {
+            let current_dir = std::env::current_dir()?;
+            crate::binary_cache::cli::run(&current_dir, &action, &mut stdout, &mut stderr)
         }
         Ok(Action::Add(add_args)) => {
             let current_dir = std::env::current_dir()?;

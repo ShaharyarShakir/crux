@@ -4,7 +4,7 @@ use super::BuildError;
 use super::fingerprint::BuildFingerprint;
 use super::metadata::{BuildArtifact, BuildConfiguration, BuildProfile};
 use super::package_dependencies::BuildDependencies;
-use super::pipeline::PackagePipeline;
+use super::pipeline::{BuildPlan, PackagePipeline};
 use super::selection::AmbientEnv;
 use super::systems::cmake::CMake;
 use super::systems::meson::Meson;
@@ -190,6 +190,16 @@ impl CMakeBuildEngine {
         dependencies: &BuildDependencies,
     ) -> bool {
         self.pipeline(kind).is_fresh(request, dependencies)
+    }
+
+    /// What building `request` would use, without building it.
+    pub(crate) fn plan(
+        &self,
+        kind: BuildSystemKind,
+        request: &BuildRequest,
+        dependencies: &BuildDependencies,
+    ) -> Result<BuildPlan, BuildError> {
+        self.pipeline(kind).plan(request, dependencies)
     }
 
     /// The environment digest an installation built from `request` records.

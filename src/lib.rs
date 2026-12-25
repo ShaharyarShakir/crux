@@ -1,5 +1,6 @@
 //! Crux: A production-oriented, source-first C/C++ package manager.
 
+pub mod binary_cache;
 pub mod build;
 pub mod catalog;
 pub mod check;
