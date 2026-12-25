@@ -36,3 +36,4 @@ flate2 = "1.0"
 tar = "0.4"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 ureq = { version = "2.10", default-features = false, features = ["tls"] }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["zeroize"] }

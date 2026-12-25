@@ -29,7 +29,7 @@ Put the line above any `[registries.*]` table. Crux versions that predate the sa
 
 The first of these that is set wins: the flag, then `CRUX_SANDBOX`, then the configuration.
 
-A project's own `.crux/config.toml` may contain `sandbox = "on"`. It can only turn the sandbox on: `sandbox = "off"` there is ignored with a warning. Setting `CRUX_CONFIG_PATH` replaces both configuration files.
+A project's own `.crux/config.toml` may contain `sandbox = "on"`. It can only turn the sandbox on: `sandbox = "off"` there is ignored with a warning. Setting `CRUX_CONFIG_PATH` replaces both configuration files. In a [workspace](workspaces.md), the project's file is the one at the workspace root, and it applies to every member; a member's own `.crux/config.toml` is not read.
 
 ## It fails closed
 
@@ -102,6 +102,8 @@ Variables your toolchain file reads are added. Credentials such as `GITHUB_TOKEN
 A sandboxed build never reuses a build tree or installation made without the sandbox, or the other way round: the mode and a policy version are part of a sandboxed package's fingerprint. Fingerprints of unsandboxed builds are unchanged. A sandboxed package also starts from a fresh build tree whenever it is rebuilt.
 
 `crux install` still needs a working sandbox when everything is already cached.
+
+The same separation holds for the [binary cache](binary-cache.md). With the sandbox on, only entries that were built with it are used, and everything else is built from source. That an entry was built in a sandbox is the signer's claim, like the rest of the entry. Restoring one runs none of the package's code.
 
 ## When a build fails
 

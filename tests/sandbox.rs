@@ -670,3 +670,44 @@ fn settings_have_a_precedence_and_a_project_cannot_turn_the_sandbox_off() {
     sandboxed(run(install, None));
     succeed(run(install, Some("off")));
 }
+
+#[test]
+fn a_workspace_root_turns_the_sandbox_on_for_its_members() {
+    let (workspace, path) = without_bwrap("workspace_root", false);
+    let manifest = fs::read_to_string(workspace.path("project/crux.toml")).unwrap();
+    workspace.write(
+        "project/app/crux.toml",
+        &manifest.replace("path = \"../", "path = \"../../"),
+    );
+    workspace.write("project/app/src/main.c", "int main(void) { return 0; }\n");
+    workspace.write("project/crux.toml", "[workspace]\nmembers = [\"app\"]\n");
+    let run = |dir: &str, args: &[&str]| {
+        workspace
+            .command(args)
+            .current_dir(workspace.path(dir))
+            .env("PATH", &path)
+            .output()
+            .unwrap()
+    };
+    succeed(run("project", &["lock"]));
+    // Without the setting the member builds, and without bwrap that shows
+    // the setting was read.
+    succeed(run("project/app", &["install"]));
+    fs::remove_dir_all(workspace.path("project/.crux")).unwrap();
+    workspace.write("project/.crux/config.toml", "sandbox = \"on\"\n");
+    for (dir, args) in [
+        ("project/app", &["install"][..]),
+        ("project/app", &["build"]),
+        ("project", &["build", "-p", "app"]),
+        ("project", &["build", "--workspace"]),
+    ] {
+        let output = fail(run(dir, args));
+        assert!(output.contains("bwrap"), "{dir} {args:?}: {output}");
+    }
+    succeed(run("project", &["build", "-p", "app", "--no-sandbox"]));
+
+    // The flag reaches the member as well.
+    fs::remove_dir_all(workspace.path("project/.crux")).unwrap();
+    let output = fail(run("project", &["build", "-p", "app", "--sandbox"]));
+    assert!(output.contains("bwrap"), "{output}");
+}

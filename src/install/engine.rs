@@ -8,6 +8,7 @@ use super::current::{
 use super::inventory::scan_staging_dir;
 use super::metadata::{
     CURRENT_INSTALL_METADATA_VERSION, INSTALL_METADATA_FILENAME, InstallMetadata, InstalledFile,
+    read_binary_cache_origin,
 };
 use crate::build::package_dependencies::BuildDependencies;
 use crate::build::sandbox::Sandbox;
@@ -16,7 +17,7 @@ use crate::build::systems::meson::Meson;
 use crate::build::systems::{
     BuildSystemKind, ENVIRONMENT_DIGEST_FILE, PackageBuildSystem, REINSTALL_MARKER,
 };
-use crate::build::{BuildFingerprint, BuildResult};
+use crate::build::{BuildFingerprint, BuildProfile, BuildResult};
 use crate::core::paths::normalize_path;
 use crate::lock::Checksum;
 use crate::package::PackageId;
@@ -137,29 +138,80 @@ impl CMakeInstallEngine {
         dest_dir: &Path,
         dependencies: &BuildDependencies,
     ) -> Result<(), InstallError> {
-        let Some(version_dir) = dest_dir.parent() else {
-            return Ok(());
-        };
         let build = &request.build_result;
-        let record = CurrentInstallation {
-            format_version: CURRENT_RECORD_FORMAT_VERSION,
-            package_name: build.package_id.name().as_str().to_string(),
-            package_version: build.package_id.version().to_string(),
-            profile: build.profile,
-            fingerprint: build.fingerprint.clone(),
-            source_checksum: request.source_checksum.as_ref().map(ToString::to_string),
-            dependencies: dependencies.record(),
-            environment_digest: fs::read_to_string(
-                build.metadata_path.with_file_name(ENVIRONMENT_DIGEST_FILE),
-            )
-            .ok()
-            .map(|digest| digest.trim().to_string()),
-        };
-        write_current_record(version_dir, &record).map_err(InstallError::Io)
+        let environment_digest =
+            fs::read_to_string(build.metadata_path.with_file_name(ENVIRONMENT_DIGEST_FILE))
+                .ok()
+                .map(|digest| digest.trim().to_string());
+        Self::write_current(
+            dest_dir,
+            CurrentInstallation {
+                format_version: CURRENT_RECORD_FORMAT_VERSION,
+                package_name: build.package_id.name().as_str().to_string(),
+                package_version: build.package_id.version().to_string(),
+                profile: build.profile,
+                fingerprint: build.fingerprint.clone(),
+                source_checksum: request.source_checksum.as_ref().map(ToString::to_string),
+                dependencies: dependencies.record(),
+                environment_digest,
+            },
+        )
+    }
+
+    pub(crate) fn write_current(
+        dest_dir: &Path,
+        record: CurrentInstallation,
+    ) -> Result<(), InstallError> {
+        match dest_dir.parent() {
+            Some(version_dir) => {
+                write_current_record(version_dir, &record).map_err(InstallError::Io)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Moves a complete staging directory to `dest_dir`, replacing what is
+    /// there. The current record for `profile` is dropped first, so no record
+    /// keeps naming an older installation if this process stops in between.
+    pub(crate) fn publish_staged(
+        staging_dir: &Path,
+        dest_dir: &Path,
+        profile: BuildProfile,
+        unique_id: &str,
+    ) -> Result<(), InstallError> {
+        if let Some(parent) = dest_dir.parent() {
+            fs::create_dir_all(parent).map_err(InstallError::Io)?;
+            remove_current_record(parent, profile).map_err(InstallError::Io)?;
+        }
+
+        if dest_dir.exists() {
+            let backup_dir = dest_dir.with_file_name(format!(
+                "{}.old.{}",
+                dest_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("install"),
+                unique_id
+            ));
+
+            fs::rename(dest_dir, &backup_dir).map_err(InstallError::Io)?;
+
+            if let Err(err) = fs::rename(staging_dir, dest_dir) {
+                // Restore backup on failure
+                let _ = fs::rename(&backup_dir, dest_dir);
+                return Err(InstallError::Io(err));
+            }
+
+            // Cleanup backup
+            let _ = fs::remove_dir_all(&backup_dir);
+        } else {
+            fs::rename(staging_dir, dest_dir).map_err(InstallError::Io)?;
+        }
+        Ok(())
     }
 
     /// Validates an existing installation on disk against metadata.
-    fn check_existing_cache(
+    pub(crate) fn check_existing_cache(
         &self,
         request: &InstallRequest,
         dest_dir: &Path,
@@ -234,7 +286,7 @@ impl CMakeInstallEngine {
     }
 
     /// Writes the installation metadata to `installed.toml` atomically inside `staging_dir`.
-    fn write_metadata_atomically(
+    pub(crate) fn write_metadata_atomically(
         staging_dir: &Path,
         metadata: &InstallMetadata,
     ) -> Result<PathBuf, InstallError> {
@@ -310,6 +362,8 @@ impl CMakeInstallEngine {
             .with_file_name(REINSTALL_MARKER);
         if !request.force
             && !reinstall_marker.exists()
+            // A source build never settles for a downloaded installation.
+            && read_binary_cache_origin(&dest_dir).is_none()
             && let Some(cached_result) =
                 self.check_existing_cache(request, &dest_dir, &metadata_path)
         {
@@ -359,38 +413,12 @@ impl CMakeInstallEngine {
         Self::write_metadata_atomically(&staging_dir, &metadata)?;
 
         // 7. Atomic publication to final destination directory
-        // The old record is dropped before publishing: if this process stops
-        // between publication and recording, no record may keep naming an
-        // older installation as current.
-        if let Some(parent) = dest_dir.parent() {
-            fs::create_dir_all(parent).map_err(InstallError::Io)?;
-            remove_current_record(parent, request.build_result.profile)
-                .map_err(InstallError::Io)?;
-        }
-
-        if dest_dir.exists() {
-            let backup_dir = dest_dir.with_file_name(format!(
-                "{}.old.{}",
-                dest_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("install"),
-                unique_id
-            ));
-
-            fs::rename(&dest_dir, &backup_dir).map_err(InstallError::Io)?;
-
-            if let Err(err) = fs::rename(&staging_dir, &dest_dir) {
-                // Restore backup on failure
-                let _ = fs::rename(&backup_dir, &dest_dir);
-                return Err(InstallError::Io(err));
-            }
-
-            // Cleanup backup
-            let _ = fs::remove_dir_all(&backup_dir);
-        } else {
-            fs::rename(&staging_dir, &dest_dir).map_err(InstallError::Io)?;
-        }
+        Self::publish_staged(
+            &staging_dir,
+            &dest_dir,
+            request.build_result.profile,
+            &unique_id,
+        )?;
 
         // Defuse staging cleanup guard now that publication succeeded
         staging_guard.active = false;

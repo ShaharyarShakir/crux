@@ -41,17 +41,29 @@ impl ActiveCatalog {
             crate::source::SourceCache::from_config(&config).map_err(AcquisitionError::Io)?;
         let acquirer = SourceAcquirer::new(cache);
 
-        let manifest_path = project_dir.join(crate::project::manifest::MANIFEST_FILENAME);
-        let mut dependencies = if manifest_path.is_file() {
-            crate::project::manifest::Manifest::load_from_path(&manifest_path)
-                .map_err(|err| AcquisitionError::PackageMetadata(err.to_string()))?
-                .dependencies
-        } else {
-            // `crux lock --check` intentionally supports validating a lockfile
-            // in a directory without a manifest.
-            Vec::new()
-        };
+        // `crux lock --check` intentionally supports validating a lockfile
+        // in a directory without a manifest.
+        let root_set = crate::project::workspace::root_set(project_dir)
+            .map_err(|err| AcquisitionError::PackageMetadata(err.to_string()))?;
+        let in_workspace = root_set
+            .as_ref()
+            .is_some_and(|set| set.workspace_members.is_some());
+        let mut dependencies: Vec<Dependency> = root_set
+            .into_iter()
+            .flat_map(|set| set.roots)
+            .map(|(_, dep)| dep)
+            .collect();
         dependencies.extend(extra_dependencies.iter().cloned());
+        // Members may require different versions of one direct source. Leave
+        // that to the resolver, whose conflict report names the members.
+        if in_workspace {
+            for dep in &mut dependencies {
+                if let Some(source) = dep.source() {
+                    *dep = Dependency::new(dep.name().clone(), semver::VersionReq::STAR)
+                        .with_source(source.clone());
+                }
+            }
+        }
 
         let direct = DirectCatalog::load(
             &acquirer,
@@ -508,7 +520,9 @@ impl LoadState<'_> {
         };
         for nested in &mut definition.dependencies {
             let rebased = rebase_path_dependency(nested, &nested_base, self.project_dir)?;
-            self.load_dependency(&rebased, &nested_base, catalog)?;
+            // A rebased relative path is relative to the project directory.
+            let project_dir = self.project_dir;
+            self.load_dependency(&rebased, project_dir, catalog)?;
         }
         Ok(())
     }

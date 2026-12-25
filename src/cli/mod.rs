@@ -4,6 +4,7 @@ pub mod args;
 pub mod commands;
 pub mod report;
 pub(crate) mod sandbox;
+pub(crate) mod workspace;
 
 pub use args::*;
 pub use commands::*;
@@ -327,9 +328,20 @@ where
             return Err(err);
         }
     };
+    // Held until the command ends, in a workspace for every member.
     let _sandbox = sandbox::set_flag(sandbox_flag);
 
-    let result = match parse_args(&effective_args).map(|action| match action {
+    let effective_args = crate::binary_cache::config::take_cli_options(effective_args);
+
+    let (selection, effective_args) = match workspace::take_selection(effective_args) {
+        Ok(taken) => taken,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            return Err(err);
+        }
+    };
+
+    let parsed = parse_args(&effective_args).map(|action| match action {
         // The long-standing per-command `-v` of `build`/`run` and the global
         // verbosity flags mean the same thing.
         Action::Build {
@@ -348,7 +360,23 @@ where
             Action::Run(run_args)
         }
         other => other,
-    }) {
+    });
+    // A command inside a workspace is run from there instead.
+    let in_workspace = parsed.as_ref().ok().and_then(|action| {
+        workspace::dispatch(
+            action,
+            &selection,
+            target.as_deref(),
+            &mut stdout,
+            &mut stderr,
+        )
+    });
+    if let Some(result) = in_workspace {
+        let _ = stderr.flush();
+        return result;
+    }
+
+    let result = match parsed {
         Ok(Action::Help) => {
             stdout.write_all(HELP_MESSAGE.as_bytes())?;
             Ok(())
@@ -535,6 +563,10 @@ where
         }
         Ok(Action::Toolchain(toolchain_args)) => {
             run_toolchain(&toolchain_args, &mut stdout, &mut stderr)
+        }
+        Ok(Action::Cache(action)) => {
+            let current_dir = std::env::current_dir()?;
+            crate::binary_cache::cli::run(&current_dir, &action, &mut stdout, &mut stderr)
         }
         Ok(Action::Add(add_args)) => {
             let current_dir = std::env::current_dir()?;

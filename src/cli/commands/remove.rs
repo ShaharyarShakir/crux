@@ -22,6 +22,7 @@ use crate::cli::args::RemoveArgs;
 use crate::cli::commands::dependency_edit::commit_manifest_and_lockfile;
 use crate::cli::commands::{build_checked_lockfile, report_checksum_changes};
 use crate::cli::load_catalog_for_dependency_edits;
+use crate::cli::workspace::{edited_roots, layout_of};
 use crate::package::Dependency;
 use crate::project::manifest::{MANIFEST_FILENAME, Manifest, remove_dependency_from_toml};
 use crate::resolution::lockfile::{LOCKFILE_FILENAME, Lockfile};
@@ -96,14 +97,17 @@ pub fn run_remove<W1: Write, W2: Write>(
     let mut remaining_deps: Vec<Dependency> = manifest.dependencies.clone();
     remaining_deps.remove(pos);
 
-    let (catalog, reg_note) =
-        load_catalog_for_dependency_edits(project_dir, &remaining_deps, stderr)?;
+    // In a workspace the other members' dependencies are resolved with these.
+    let root = layout_of(project_dir, stderr)?.root;
+    let roots = edited_roots(project_dir, &manifest, &remaining_deps, stderr)?;
+    let catalog_deps: Vec<Dependency> = roots.roots.iter().map(|(_, dep)| dep.clone()).collect();
+    let (catalog, reg_note) = load_catalog_for_dependency_edits(&root, &catalog_deps, stderr)?;
     if let Some(note) = reg_note {
         writeln!(stdout, "{note}")?;
     }
 
     // Reuse existing lockfile preferences to avoid unnecessary version churn.
-    let lockfile_path = project_dir.join(LOCKFILE_FILENAME);
+    let lockfile_path = root.join(LOCKFILE_FILENAME);
     let existing_lockfile = if lockfile_path.is_file() {
         Lockfile::load_from_path(&lockfile_path).ok()
     } else {
@@ -118,11 +122,7 @@ pub fn run_remove<W1: Write, W2: Write>(
 
     writeln!(stdout, "\nRe-resolving remaining dependencies...")?;
     let resolver = Resolver::new(&catalog);
-    let graph = match resolver.resolve_with_preferences(
-        Some(manifest.package.id()),
-        &remaining_deps,
-        &preferences,
-    ) {
+    let graph = match resolver.resolve_roots(&roots.roots, &preferences) {
         Ok(g) => g,
         Err(err) => {
             writeln!(stderr, "\nResolution failed: {err}")?;
@@ -168,14 +168,14 @@ pub fn run_remove<W1: Write, W2: Write>(
         }
     };
 
-    if let Err(err) = Manifest::from_toml_str(&updated_content) {
+    if let Err(err) = Manifest::from_toml_str_in(&updated_content, project_dir) {
         writeln!(stderr, "error: generated manifest is invalid: {err}")?;
         return Err(CliError::Io(err.to_string()));
     }
 
     // ── 6. Write manifest then lockfile, rolling back on failure ──────────
     commit_manifest_and_lockfile(
-        project_dir,
+        &root,
         &manifest_path,
         &original_content,
         &updated_content,

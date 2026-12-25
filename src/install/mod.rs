@@ -14,8 +14,8 @@ pub mod metadata;
 pub use engine::{CMakeInstallEngine, InstallEngine, InstallRequest, InstallResult};
 pub use inventory::{merge_dir_contents, promote_unwrapped_prefix, scan_staging_dir};
 pub use metadata::{
-    CURRENT_INSTALL_METADATA_VERSION, INSTALL_METADATA_FILENAME, InstallMetadata, InstalledFile,
-    InstalledFileType,
+    BinaryCacheOrigin, CURRENT_INSTALL_METADATA_VERSION, INSTALL_METADATA_FILENAME,
+    InstallMetadata, InstalledFile, InstalledFileType, read_binary_cache_origin,
 };
 
 use std::fmt;

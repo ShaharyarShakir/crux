@@ -33,6 +33,30 @@ crux build -vv
 crux -q install
 ```
 
+### Workspace Options
+
+In a [workspace](../guides/workspaces.md), `check`, `lock`, `resolve`, `build`,
+`run`, `install`, `add`, `remove` and `integrate cmake` accept:
+
+| Option | Meaning |
+| --- | --- |
+| `-p <member>`, `--package <member>` | Act on the member with that package name. |
+| `--workspace` | Act on every member. Cannot be combined with `-p`. |
+
+Without either, a command acts on the member whose directory it is run in. At a
+virtual root it acts on all members; `run`, `add` and `remove` need `-p` there.
+Outside a workspace both options are errors. They are read before `--`.
+
+| Command | In a workspace |
+| --- | --- |
+| `check` | Checks each selected member. |
+| `lock`, `lock --check` | Always cover every member and use the root `crux.lock`. |
+| `resolve` | Resolves every member; one member lists only what it depends on. |
+| `build`, `install` | Process each selected member and the packages it depends on. With a package argument, act once on that package. |
+| `run`, `add`, `remove` | Need exactly one member; `--workspace` is an error. |
+| `integrate cmake` | A member other than the root gets its own file under `.crux/members/<name>/cmake/`. |
+| `fetch`, `registry` | Use the root lockfile and configuration. |
+
 ### Standard Exit Codes
 
 | Exit Code | Classification | Meaning |
@@ -326,6 +350,10 @@ Options:
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     --sandbox        Build dependencies in the build sandbox
     --no-sandbox     Build dependencies without the sandbox
+    --no-binary-cache
+                     Build dependencies from source
+    --strict-binary-cache
+                     Fail on a rejected binary cache entry
     -h, --help       Print help information
 ```
 
@@ -430,6 +458,10 @@ Options:
     --locked         Require exact synchronization with crux.lock; fails if lockfile missing or modified
     --sandbox        Build dependencies in the build sandbox
     --no-sandbox     Build dependencies without the sandbox
+    --no-binary-cache
+                     Build from source
+    --strict-binary-cache
+                     Fail on a rejected binary cache entry
     -h, --help       Print help information
 ```
 
@@ -472,6 +504,28 @@ crux integrate cmake --output .crux/cmake/custom-dependencies.cmake
 - Prepends those prefixes to `CMAKE_PREFIX_PATH` and appends discovered module directories to `CMAKE_MODULE_PATH`.
 - Relocatable path calculation relative to `${CMAKE_CURRENT_LIST_DIR}`.
 - Does not fabricate imported targets or emit `find_package()` calls; consumers use upstream-provided config/module files or CMake built-in find modules. No `<Package>_ROOT` variable is generated.
+
+---
+
+### `crux cache`
+Signed prebuilt dependency installations. See the [Binary Artifact Cache guide](../guides/binary-cache.md).
+
+```text
+Usage:
+    crux cache keygen <key-file>
+    crux cache push <directory> --key <key-file> [--profile <name>] [package]
+    crux cache verify <directory> [--trusted-key <public-key>]...
+
+Options:
+    --key <file>         Private key that signs pushed entries
+    --profile <name>     Installations to push: 'debug' or 'release' (defaults to 'release')
+    --trusted-key <key>  Key to verify against, besides those in binary-cache.toml
+    -h, --help           Print help information
+```
+
+- `keygen` creates `<key-file>` (mode 0600) and `<key-file>.pub`, and overwrites neither.
+- `push` exports the locked packages' installations. It exits non-zero if any was refused.
+- `verify` checks every entry of a cache directory and exits non-zero if any is invalid.
 
 ---
 
@@ -575,6 +629,9 @@ url = "https://github.com/ShaharyarShakir/crux-registry.git"
 path = "/home/user/.crux/registries/default"
 primary = true
 ```
+
+### `binary-cache.toml` (User Binary Cache Configuration)
+Located at `$CRUX_HOME/binary-cache.toml`, or `~/.crux/binary-cache.toml`. Never read from a project. Keys: `caches`, `trusted_keys`, `strict`, `record_builds`; see the [guide](../guides/binary-cache.md).
 
 ### `installed.toml` (Installation Metadata)
 Located at `.crux/installed/<pkg>/<version>/<fingerprint>/installed.toml`:

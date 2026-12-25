@@ -15,7 +15,7 @@ pub mod fingerprint;
 pub mod generator;
 pub mod metadata;
 pub(crate) mod package_dependencies;
-mod pc_relocation;
+pub(crate) mod pc_relocation;
 mod pipeline;
 pub(crate) mod pkg_config;
 pub(crate) mod sandbox;

@@ -30,6 +30,7 @@ Commands:
     install          Build and install packages into project-local Crux installation
     integrate        Generate build system integration files (e.g. CMake)
     toolchain        Display detected compiler and toolchain information
+    cache            Create signing keys, export and verify binary cache entries
 
 Options:
     -h, --help       Print help information
@@ -41,6 +42,12 @@ Global options (accepted before or after the command, but before `--`):
     -q, --quiet      Suppress routine progress; errors and warnings remain
     -v, --verbose    Show more package, source, and build detail
     -vv              Also show executed commands and full tool output
+
+Workspace options (check, lock, resolve, build, run, install, add, remove and
+integrate cmake; see docs/guides/workspaces.md):
+    -p, --package <member>
+                     Act on one workspace member
+    --workspace      Act on every workspace member
 ";
 
 /// Options that apply to every command.
@@ -154,6 +161,8 @@ Options:
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
     --no-sandbox     Do not sandbox dependency builds
+    --no-binary-cache      Build dependencies from source
+    --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
 ";
 
@@ -177,6 +186,8 @@ Options:
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
     --sandbox        Sandbox dependency builds (also CRUX_SANDBOX=on)
     --no-sandbox     Do not sandbox dependency builds
+    --no-binary-cache      Build dependencies from source
+    --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
 
 Dispatch:
@@ -534,6 +545,7 @@ pub enum Action {
     },
     ToolchainHelp,
     Toolchain(ToolchainArgs),
+    Cache(crate::binary_cache::cli::CacheAction),
 }
 
 /// Parses CLI arguments (excluding the binary name).
@@ -560,6 +572,7 @@ pub fn parse_args<T: AsRef<str>>(args: &[T]) -> Result<Action, CliError> {
                     "integrate" => Ok(Action::IntegrateHelp),
                     "run" => Ok(Action::RunHelp),
                     "toolchain" => Ok(Action::ToolchainHelp),
+                    "cache" => Ok(Action::Cache(crate::binary_cache::cli::CacheAction::Help)),
                     _ => Ok(Action::Help),
                 }
             } else {
@@ -587,6 +600,7 @@ pub fn parse_args<T: AsRef<str>>(args: &[T]) -> Result<Action, CliError> {
         "integrate" => parse_integrate_args(&args[1..]),
         "run" => parse_run_args(&args[1..]),
         "toolchain" => parse_toolchain_args(&args[1..]),
+        "cache" => crate::binary_cache::cli::parse(&args[1..]).map(Action::Cache),
         other => Err(CliError::UnexpectedArgument(other.to_string())),
     }
 }
