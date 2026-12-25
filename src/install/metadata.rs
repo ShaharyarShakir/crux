@@ -139,3 +139,23 @@ pub struct InstallMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at: Option<String>,
 }
+
+/// How an installation that came from a binary cache is marked: an extra
+/// `[binary_cache]` table in `installed.toml`, which readers of
+/// [`InstallMetadata`] ignore.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BinaryCacheOrigin {
+    /// Id of the public key that signed the cache entry.
+    pub key_id: String,
+    pub cache_key: String,
+}
+
+/// The `[binary_cache]` table of the installation in `install_dir`, if any.
+pub fn read_binary_cache_origin(install_dir: &Path) -> Option<BinaryCacheOrigin> {
+    #[derive(serde::Deserialize)]
+    struct Marked {
+        binary_cache: Option<BinaryCacheOrigin>,
+    }
+    let text = fs::read_to_string(install_dir.join(INSTALL_METADATA_FILENAME)).ok()?;
+    toml::from_str::<Marked>(&text).ok()?.binary_cache
+}

@@ -6,7 +6,9 @@
 use super::BuildError;
 use super::engine::{BuildRequest, BuildResult};
 use super::fingerprint::BuildFingerprint;
-use super::metadata::{ArtifactType, BuildArtifact, BuildMetadata, CURRENT_BUILD_METADATA_VERSION};
+use super::metadata::{
+    ArtifactType, BuildArtifact, BuildMetadata, CURRENT_BUILD_METADATA_VERSION, SelectedToolchain,
+};
 use super::package_dependencies::BuildDependencies;
 use super::selection::{AmbientEnv, ToolchainSelection};
 use super::systems::{BuildStep, ENVIRONMENT_DIGEST_FILE, PackageBuildSystem, REINSTALL_MARKER};
@@ -16,6 +18,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// What a build of a request would use, without running it.
+pub(crate) struct BuildPlan {
+    pub fingerprint: BuildFingerprint,
+    /// What the installation record stores about the environment.
+    pub environment_digest: BuildFingerprint,
+    pub toolchain: SelectedToolchain,
+    /// A toolchain file may choose compilers Crux does not see.
+    pub uses_toolchain_file: bool,
+    /// The build is for a `[target.<name>]`.
+    pub for_target: bool,
+}
 
 /// One package build with a chosen build system.
 pub(crate) struct PackagePipeline<'a> {
@@ -143,6 +157,27 @@ impl PackagePipeline<'_> {
     ) -> Result<BuildFingerprint, BuildError> {
         let (toolchain, selection) = self.system.detect(&request.configuration, self.ambient)?;
         self.digest_without_inputs(request, &toolchain, &selection)
+    }
+
+    /// The identity of the build [`PackagePipeline::build`] would run.
+    pub(crate) fn plan(
+        &self,
+        request: &BuildRequest,
+        dependencies: &BuildDependencies,
+    ) -> Result<BuildPlan, BuildError> {
+        self.system.check_source(&request.source_dir)?;
+        let (toolchain, selection) = self.system.detect(&request.configuration, self.ambient)?;
+        Ok(BuildPlan {
+            fingerprint: self
+                .system
+                .fingerprint(request, &toolchain, &selection, dependencies),
+            environment_digest: self.digest_without_inputs(request, &toolchain, &selection)?,
+            toolchain: selection.record(),
+            uses_toolchain_file: selection.uses_toolchain_file(),
+            for_target: !selection
+                .target_fields(request.package_id.name().as_str())
+                .is_empty(),
+        })
     }
 
     /// Whether [`PackagePipeline::build`] would reuse a cached result.

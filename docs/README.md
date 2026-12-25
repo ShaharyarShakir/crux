@@ -16,6 +16,7 @@ Task-oriented instructions for installing Crux, getting started, and using the o
 - [Build Configuration: Compiler Flags, Linker Flags & Sanitizers](guides/build-configuration.md)
 - [Compilation Targets](guides/target-configuration.md)
 - [Official Package Catalog](guides/official-package-catalog.md)
+- [Binary Artifact Cache](guides/binary-cache.md)
 
 ### Reference
 

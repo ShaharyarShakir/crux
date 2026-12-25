@@ -1,12 +1,17 @@
 //! Implementation of the `crux build` command.
 
+use crate::binary_cache::publish::Built;
+use crate::binary_cache::restore::Candidate;
+use crate::binary_cache::session::Session;
 use crate::build::package_dependencies::BuildDependencies;
 use crate::build::systems::BuildSystemKind;
 use crate::build::target::state_dir;
 use crate::build::{AppBuildEngine, AppBuildRequest, BuildProfile, BuildRequest, CMakeBuildEngine};
 use crate::cli::CliError;
 use crate::cli::args::LockArgs;
-use crate::cli::commands::install::{PackageInstaller, run_install_selected, write_prerequisite};
+use crate::cli::commands::install::{
+    PackageInstaller, is_local_source, run_install_selected, write_prerequisite,
+};
 use crate::cli::commands::lock::run_lock;
 use crate::cli::commands::project_commands::{load_commands, run_post_build};
 use crate::cli::commands::target::{SelectedTarget, check_package_overrides, select_target};
@@ -380,6 +385,7 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
     let mut missing = Vec::new();
     let mut changed = Vec::new();
     let mut affected = BTreeSet::new();
+    let binary_cache = Session::load(project_dir, stderr)?;
     let ordered = sort_packages_topologically(&lockfile.packages);
     for pkg in &ordered {
         match validate_installation_in(
@@ -404,6 +410,11 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
                 }
                 if matches!(state, PackageState::UpToDate) {
                     state = environment.state(pkg, &installation);
+                }
+                if matches!(state, PackageState::UpToDate)
+                    && binary_cache.must_replace(&installation.install_dir)
+                {
+                    state = PackageState::UntrustedBinary;
                 }
                 if matches!(state, PackageState::UpToDate) {
                     warn_if_not_recorded(stderr, &installation)?;
@@ -467,6 +478,10 @@ pub(crate) fn ensure_app_dependencies<W: Write, E: Write>(
                 "unverified",
                 "its build environment was not recorded".to_string(),
             ),
+            PackageState::UntrustedBinary => (
+                "replacing",
+                "it came from a binary cache this command does not use".to_string(),
+            ),
             _ => ("changed", pkg.source.to_string()),
         };
         writeln!(stdout, "  {label}: {} {} ({detail})", pkg.name, pkg.version)?;
@@ -528,6 +543,8 @@ enum PackageState {
     /// The installation predates environment recording. Installing it again
     /// reuses it when nothing changed.
     EnvironmentUnrecorded,
+    /// It was installed from a binary cache that is not to be used now.
+    UntrustedBinary,
 }
 
 /// Compares the compiler and environment an installation was built in with the
@@ -787,6 +804,7 @@ fn run_package_build<W: Write, E: Write>(
         let closure = DefinitionClosure::collect(&id, &catalog, lockfile.as_ref())?;
         let install_engine =
             CMakeInstallEngine::new(state_root.join("installed"), state_root.join("staging"));
+        let binary_cache = Session::load(project_dir, stderr)?;
         let installer = PackageInstaller {
             project_dir,
             state_dir: &state_root,
@@ -796,6 +814,7 @@ fn run_package_build<W: Write, E: Write>(
             build_engine: &build_engine,
             install_engine: &install_engine,
             profile,
+            binary_cache: &binary_cache,
         };
 
         writeln!(stdout, "Installing dependencies of {id} [{profile}]...")?;
@@ -804,7 +823,7 @@ fn run_package_build<W: Write, E: Write>(
                 .as_ref()
                 .and_then(|lf| lf.packages.iter().find(|p| p.id() == *dep));
             let result = installer.install(dep, &closure, locked, false, stderr)?;
-            write_prerequisite(stdout, dep, &result)?;
+            write_prerequisite(stdout, dep, &result, &binary_cache)?;
         }
         BuildDependencies::resolve(&state_root, &closure.dependencies_of(&id)?, profile)
             .map_err(|err| dependency_failure(stderr, err, &id))?
@@ -828,11 +847,23 @@ fn run_package_build<W: Write, E: Write>(
     match crate::cli::report::build_package_with_dependencies(
         &build_engine,
         build_system,
-        request,
+        request.clone(),
         &dependencies,
         stderr,
     ) {
         Ok(result) => {
+            Session::load(project_dir, stderr)?.record_build(
+                Built {
+                    project_dir,
+                    build_engine: &build_engine,
+                    kind: build_system,
+                    request: &request,
+                    dependencies: &dependencies,
+                    local_source: is_local_source(&catalog, &id),
+                },
+                &result,
+                stderr,
+            );
             let status_str = if result.reused_cache {
                 "reused cached build"
             } else {
@@ -942,6 +973,8 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
     let started = std::time::Instant::now();
     let mut built_count = 0;
     let mut cached_count = 0;
+    let mut binary_count = 0;
+    let binary_cache = Session::load(project_dir, stderr)?;
 
     for locked in &ordered_packages {
         let id = PackageId::new(locked.name.clone(), locked.version.clone());
@@ -975,14 +1008,50 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
             .with_configuration(build_config)
             .with_force(force);
 
+        let local_source = is_local_source(&catalog, &id);
+        let candidate = Candidate {
+            build_engine: &build_engine,
+            install_engine: &install_engine,
+            kind: build_system,
+            request: &request,
+            dependencies: &dependencies,
+            local_source,
+            force,
+        };
+        if let Some(restored) = binary_cache.restore(&candidate, stderr)? {
+            binary_count += 1;
+            writeln!(
+                stdout,
+                "  [binary] {id}{}",
+                binary_cache.origin_note(&restored)
+            )?;
+            continue;
+        }
+
         let result = crate::cli::report::build_package_with_dependencies(
             &build_engine,
             build_system,
-            request,
+            request.clone(),
             &dependencies,
             stderr,
         )?;
-        if depended_on.contains(&locked.name) {
+        binary_cache.record_build(
+            Built {
+                project_dir,
+                build_engine: &build_engine,
+                kind: build_system,
+                request: &request,
+                dependencies: &dependencies,
+                local_source,
+            },
+            &result,
+            stderr,
+        );
+        // A downloaded installation that may no longer be used is replaced,
+        // even when nothing builds against it.
+        let replaces =
+            binary_cache.must_replace(&install_engine.destination_dir(&id, &result.fingerprint));
+        if depended_on.contains(&locked.name) || replaces {
             crate::ui::status(
                 stderr,
                 "Installing",
@@ -991,12 +1060,13 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
             let install_req = InstallRequest::new(result.clone())
                 .with_source_checksum(source_checksum)
                 .with_force(force);
-            install_engine
+            let installed = install_engine
                 .install_with_dependencies(build_system, &install_req, &dependencies)
                 .map_err(|e| {
                     writeln!(stderr, "{e}").ok();
                     CliError::Install(Box::new(e))
                 })?;
+            binary_cache.record_install(&result, &installed, stderr);
         }
 
         if result.reused_cache {
@@ -1022,6 +1092,9 @@ fn run_lockfile_dependencies_build<W: Write, E: Write>(
         stdout,
         "\nBuild completed: {built_count} compiled, {cached_count} reused from cache."
     )?;
+    if binary_cache.enabled() {
+        writeln!(stdout, "Binary cache: {binary_count} installed or reused.")?;
+    }
     crate::cli::report::finished(stderr, profile, started)?;
     Ok(())
 }

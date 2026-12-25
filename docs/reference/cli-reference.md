@@ -322,6 +322,10 @@ Options:
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --no-binary-cache
+                     Build dependencies from source
+    --strict-binary-cache
+                     Fail on a rejected binary cache entry
     -h, --help       Print help information
 ```
 
@@ -420,6 +424,10 @@ Options:
     --profile <name> Build profile: 'debug' or 'release' (defaults to 'release')
     --force          Force reinstall even if already installed with matching fingerprint
     --locked         Require exact synchronization with crux.lock; fails if lockfile missing or modified
+    --no-binary-cache
+                     Build from source
+    --strict-binary-cache
+                     Fail on a rejected binary cache entry
     -h, --help       Print help information
 ```
 
@@ -462,6 +470,28 @@ crux integrate cmake --output .crux/cmake/custom-dependencies.cmake
 - Prepends those prefixes to `CMAKE_PREFIX_PATH` and appends discovered module directories to `CMAKE_MODULE_PATH`.
 - Relocatable path calculation relative to `${CMAKE_CURRENT_LIST_DIR}`.
 - Does not fabricate imported targets or emit `find_package()` calls; consumers use upstream-provided config/module files or CMake built-in find modules. No `<Package>_ROOT` variable is generated.
+
+---
+
+### `crux cache`
+Signed prebuilt dependency installations. See the [Binary Artifact Cache guide](../guides/binary-cache.md).
+
+```text
+Usage:
+    crux cache keygen <key-file>
+    crux cache push <directory> --key <key-file> [--profile <name>] [package]
+    crux cache verify <directory> [--trusted-key <public-key>]...
+
+Options:
+    --key <file>         Private key that signs pushed entries
+    --profile <name>     Installations to push: 'debug' or 'release' (defaults to 'release')
+    --trusted-key <key>  Key to verify against, besides those in binary-cache.toml
+    -h, --help           Print help information
+```
+
+- `keygen` creates `<key-file>` (mode 0600) and `<key-file>.pub`, and overwrites neither.
+- `push` exports the locked packages' installations. It exits non-zero if any was refused.
+- `verify` checks every entry of a cache directory and exits non-zero if any is invalid.
 
 ---
 
@@ -560,6 +590,9 @@ url = "https://github.com/ShaharyarShakir/crux-registry.git"
 path = "/home/user/.crux/registries/default"
 primary = true
 ```
+
+### `binary-cache.toml` (User Binary Cache Configuration)
+Located at `$CRUX_HOME/binary-cache.toml`, or `~/.crux/binary-cache.toml`. Never read from a project. Keys: `caches`, `trusted_keys`, `strict`, `record_builds`; see the [guide](../guides/binary-cache.md).
 
 ### `installed.toml` (Installation Metadata)
 Located at `.crux/installed/<pkg>/<version>/<fingerprint>/installed.toml`:

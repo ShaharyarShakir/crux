@@ -30,6 +30,7 @@ Commands:
     install          Build and install packages into project-local Crux installation
     integrate        Generate build system integration files (e.g. CMake)
     toolchain        Display detected compiler and toolchain information
+    cache            Create signing keys, export and verify binary cache entries
 
 Options:
     -h, --help       Print help information
@@ -152,6 +153,8 @@ Options:
     --force          Force reinstall even if already installed with matching fingerprint
     --locked         Require exact match with crux.lock
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --no-binary-cache      Build dependencies from source
+    --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
 ";
 
@@ -173,6 +176,8 @@ Options:
     -v, --verbose    Show verbose compiler and CMake output
     --force          Force rebuild even if cache is valid
     --target <name>  Use the [target.<name>] toolchain declared in crux.toml
+    --no-binary-cache      Build dependencies from source
+    --strict-binary-cache  Fail on a rejected binary cache entry
     -h, --help       Print help information
 
 Dispatch:
@@ -526,6 +531,7 @@ pub enum Action {
     },
     ToolchainHelp,
     Toolchain(ToolchainArgs),
+    Cache(crate::binary_cache::cli::CacheAction),
 }
 
 /// Parses CLI arguments (excluding the binary name).
@@ -552,6 +558,7 @@ pub fn parse_args<T: AsRef<str>>(args: &[T]) -> Result<Action, CliError> {
                     "integrate" => Ok(Action::IntegrateHelp),
                     "run" => Ok(Action::RunHelp),
                     "toolchain" => Ok(Action::ToolchainHelp),
+                    "cache" => Ok(Action::Cache(crate::binary_cache::cli::CacheAction::Help)),
                     _ => Ok(Action::Help),
                 }
             } else {
@@ -579,6 +586,7 @@ pub fn parse_args<T: AsRef<str>>(args: &[T]) -> Result<Action, CliError> {
         "integrate" => parse_integrate_args(&args[1..]),
         "run" => parse_run_args(&args[1..]),
         "toolchain" => parse_toolchain_args(&args[1..]),
+        "cache" => crate::binary_cache::cli::parse(&args[1..]).map(Action::Cache),
         other => Err(CliError::UnexpectedArgument(other.to_string())),
     }
 }
