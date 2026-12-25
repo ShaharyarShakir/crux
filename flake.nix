@@ -28,7 +28,7 @@
         # NIX_CFLAGS_LINK changed the linker invocation enough to break them;
         # do not remove this without reproducing that behavior first.
         NIX_CFLAGS_LINK = "";
-        packages = with pkgs; [
+        packages = pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.bubblewrap ++ (with pkgs; [
           rustc
           cargo
           rustfmt
@@ -41,7 +41,7 @@
           pkg-config
           nodejs_24
           pnpm
-        ];
+        ]);
       };
     };
 }

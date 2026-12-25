@@ -25,6 +25,8 @@ jobs:
     env:
       # A missing or outdated Meson fails every step instead of skipping tests.
       CRUX_REQUIRE_MESON_TESTS: "1"
+      # Likewise for a sandbox that cannot start.
+      CRUX_REQUIRE_SANDBOX_TESTS: "1"
 
     steps:
       - name: Checkout repository
@@ -68,6 +70,25 @@ jobs:
           # a minimum can be required.
           dpkg --compare-versions "$(pkg-config --version)" ge 0.29.2
 
+      - name: Install the build sandbox (bubblewrap)
+        shell: bash
+        # Ubuntu can forbid unprivileged user namespaces through AppArmor.
+        # Where it does, allow them for bwrap alone; the restriction stays in
+        # place for every other program on the runner.
+        run: |
+          sudo apt-get install -y bubblewrap
+          bwrap --version
+          if ! bwrap --unshare-all --ro-bind / / --proc /proc true; then
+            printf '%s\n' \
+              'abi <abi/4.0>,' \
+              'include <tunables/global>' \
+              'profile crux-ci-bwrap /usr/bin/bwrap flags=(unconfined) {' \
+              '  userns,' \
+              '}' | sudo tee /etc/apparmor.d/crux-ci-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/crux-ci-bwrap
+          fi
+          bwrap --unshare-all --ro-bind / / --proc /proc true
+
       - name: 1. Verify code formatting
         run: cargo fmt --check
 
@@ -82,6 +103,9 @@ jobs:
 
       - name: 4b. Meson integration tests (required)
         run: cargo test --test meson_packages
+
+      - name: 4c. Sandbox tests (required)
+        run: cargo test --test sandbox
 
       - name: 5. Build optimized release binary
         run: cargo build --release

@@ -243,8 +243,12 @@ pub(crate) fn run_install_selected<W1: Write, W2: Write>(
     let reporter = crate::cli::report::AcquisitionReporter::new();
     let acquirer = SourceAcquirer::new(cache).with_observer(reporter.clone());
 
-    let build_engine = CMakeBuildEngine::new(&builds_root).with_target(target.clone());
-    let install_engine = CMakeInstallEngine::new(&install_root, &staging_root);
+    let sandbox = crate::cli::sandbox::resolve(project_dir, &mut stderr)?;
+    let build_engine = CMakeBuildEngine::new(&builds_root)
+        .with_target(target.clone())
+        .with_sandbox(sandbox.clone());
+    let install_engine =
+        CMakeInstallEngine::new(&install_root, &staging_root).with_sandbox(sandbox);
 
     if let Some(spec) = package_spec {
         let (name_str, ver_req) = if let Some((n, v)) = spec.split_once('@') {

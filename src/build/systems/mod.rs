@@ -15,6 +15,7 @@ use self::cmake::CMake;
 use self::meson::Meson;
 use super::fingerprint::BuildFingerprint;
 use super::package_dependencies::BuildDependencies;
+use super::sandbox::{FAILURE_HINT, Jail, Sandbox, check_staging, copy_source, source_copy};
 use super::selection::{AmbientEnv, ToolchainSelection};
 use super::toolchain::ToolchainInfo;
 use super::{BuildError, BuildRequest, BuildResult};
@@ -91,6 +92,9 @@ impl PackageBuildSystem<'_> {
                     .toolchain_file_fields(&request.source_dir, &request.configuration.extra_env);
                 extra.extend(selection.target_fields(request.package_id.name().as_str()));
                 let mut environment = selection.fingerprint_fields();
+                if self.sandbox().is_some() {
+                    environment.extend(Sandbox::fingerprint_fields());
+                }
                 environment.extend(
                     extra
                         .iter()
@@ -105,16 +109,46 @@ impl PackageBuildSystem<'_> {
                     &dependencies.fingerprint_fields(),
                 )
             }
-            Self::Meson(_) => BuildFingerprint::compute_meson(
-                &request.package_id,
-                &request.source_checksum,
-                toolchain,
-                &request.configuration,
-                &selection.compiler_identity(),
-                &selection.fingerprint_fields(),
-                &dependencies.fingerprint_fields(),
-            ),
+            Self::Meson(_) => {
+                let mut environment = selection.fingerprint_fields();
+                if self.sandbox().is_some() {
+                    environment.extend(Sandbox::fingerprint_fields());
+                }
+                BuildFingerprint::compute_meson(
+                    &request.package_id,
+                    &request.source_checksum,
+                    toolchain,
+                    &request.configuration,
+                    &selection.compiler_identity(),
+                    &environment,
+                    &dependencies.fingerprint_fields(),
+                )
+            }
         }
+    }
+
+    /// The sandbox the build steps run in, when sandboxing is on.
+    pub(crate) fn sandbox(&self) -> Option<&Sandbox> {
+        match self {
+            Self::Cmake(cmake) => cmake.sandbox.as_deref(),
+            Self::Meson(meson) => meson.sandbox.as_deref(),
+        }
+    }
+
+    /// Fails when sandboxing is on and cannot be used.
+    pub(crate) fn check_sandbox(&self) -> Result<(), String> {
+        match self.sandbox() {
+            Some(sandbox) => sandbox.ensure_available().map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes `build_root` ready for a sandboxed build from `source_dir`.
+    pub(crate) fn prepare_sandbox(&self, source_dir: &Path, build_root: &Path) -> io::Result<()> {
+        if self.sandbox().is_some() && cfg!(target_os = "linux") {
+            copy_source(source_dir, &source_copy(build_root))?;
+        }
+        Ok(())
     }
 
     /// Fails when `source_dir` is not a project of this build system.
@@ -201,11 +235,69 @@ impl PackageBuildSystem<'_> {
         self,
         build: &BuildResult,
         staging_dir: &Path,
+        dependencies: &BuildDependencies,
     ) -> Result<(), InstallError> {
+        let jail = match self.sandbox() {
+            Some(sandbox) => Some(install_jail(sandbox, build, staging_dir, dependencies)?),
+            None => None,
+        };
         match self {
-            Self::Cmake(cmake) => cmake.install_into(build, staging_dir),
-            Self::Meson(meson) => meson.install_into(build, staging_dir),
+            Self::Cmake(cmake) => cmake.install_into(build, staging_dir, jail),
+            Self::Meson(meson) => meson.install_into(build, staging_dir, jail),
+        }?;
+        // What promotion moved must still stay inside.
+        if self.sandbox().is_some() {
+            check_staging(staging_dir).map_err(InstallError::SecurityViolation)?;
         }
+        Ok(())
+    }
+}
+
+/// The confinement of one package's install step.
+fn install_jail(
+    sandbox: &Sandbox,
+    build: &BuildResult,
+    staging_dir: &Path,
+    dependencies: &BuildDependencies,
+) -> Result<Jail, InstallError> {
+    let fail = InstallError::SandboxUnavailable;
+    let mut jail = Jail::new(sandbox, &build.source_dir, &build.build_dir).map_err(fail)?;
+    // The compilers the build recorded: install rules may run them or the
+    // tools beside them.
+    let recorded = std::fs::read_to_string(&build.metadata_path)
+        .ok()
+        .and_then(|text| toml::from_str::<crate::build::BuildMetadata>(&text).ok())
+        .and_then(|metadata| metadata.selected_toolchain);
+    if let Some(recorded) = recorded {
+        for compiler in [recorded.c_compiler, recorded.cxx_compiler]
+            .into_iter()
+            .flatten()
+        {
+            jail.policy.tool(&compiler.path);
+        }
+    }
+    for prefix in dependencies.prefixes() {
+        jail.policy.read_only(prefix);
+    }
+    jail.policy
+        .writable(staging_dir, staging_dir)
+        .map_err(InstallError::SecurityViolation)?;
+    Ok(jail)
+}
+
+/// `command` as it is to be run: confined, when `jail` is set.
+fn confine(jail: Option<&Jail>, command: Command) -> io::Result<Command> {
+    match jail {
+        Some(jail) => jail.wrap(&command).map_err(io::Error::other),
+        None => Ok(command),
+    }
+}
+
+/// `summary`, saying that the step was confined when it was.
+fn with_hint(summary: String, jail: Option<&Jail>) -> String {
+    match jail {
+        Some(_) => format!("{summary}\n\n{FAILURE_HINT}"),
+        None => summary,
     }
 }
 

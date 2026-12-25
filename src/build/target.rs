@@ -9,6 +9,7 @@
 //! (builds and installations) lives apart from the host's.
 
 use super::BuildError;
+use super::sandbox::Policy;
 use super::toolchain::find_in_path;
 use crate::project::manifest::ProjectLanguage;
 use crate::project::targets::{TargetConfig, TargetSystem};
@@ -283,6 +284,21 @@ impl TargetToolchain {
             .get(package)
             .map(Vec::as_slice)
             .unwrap_or_default()
+    }
+
+    /// Makes the target's tools and sysroot visible to a sandboxed step.
+    pub(crate) fn expose(&self, policy: &mut Policy) {
+        for path in [
+            &self.c.path,
+            &self.cxx.path,
+            &self.ar.path,
+            &self.ranlib.path,
+        ] {
+            policy.tool(path);
+        }
+        if let Some(sysroot) = &self.sysroot {
+            policy.read_only(sysroot);
+        }
     }
 
     /// Removes the variables a target build must not inherit.

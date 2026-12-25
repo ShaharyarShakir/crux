@@ -42,6 +42,8 @@ pub enum InstallError {
     EmptyInstallation(PathBuf),
     SecurityViolation(String),
     MetadataError(String),
+    /// Sandboxing was requested and cannot be used.
+    SandboxUnavailable(String),
     Io(io::Error),
 }
 
@@ -103,6 +105,7 @@ impl fmt::Display for InstallError {
             }
             Self::SecurityViolation(msg) => write!(f, "installation security violation: {msg}"),
             Self::MetadataError(msg) => write!(f, "installation metadata error: {msg}"),
+            Self::SandboxUnavailable(msg) => write!(f, "build sandbox is unavailable: {msg}"),
             Self::Io(err) => write!(f, "I/O error during installation: {err}"),
         }
     }

@@ -3,6 +3,7 @@
 pub mod filesystem;
 pub mod paths;
 pub mod process;
+pub(crate) mod sandbox;
 
 pub use filesystem::{
     generate_nonce, unique_temp_suffix, write_atomically, write_atomically_with_mode,

@@ -450,7 +450,7 @@ See `docs/guides/import-existing-projects.md` and `docs/reports/existing-project
   - **Symlink Escape Jail**: Symlinks are strictly validated; internal relative symlinks (e.g. `libz.so -> libz.so.1`) are permitted, while symlinks targeting outside the staging root trigger `InstallError::SecurityViolation`.
   - **Filesystem Object Sanitization**: Rejects FIFOs, sockets, character devices, and block devices.
   - **Scoped Deletion**: Recursive deletion is strictly restricted to Crux-managed staging and backup directories; never mutates external or parent paths.
-  - **Execution Disclosure**: Package CMake install rules execute package-controlled code. This execution is out-of-source but not sandboxed.
+  - **Execution Disclosure**: Package CMake install rules execute package-controlled code. This execution is out-of-source, and sandboxed only when the [build sandbox](../guides/build-sandboxing.md) is turned on.
 - **Installation Caching & Idempotency**:
   - Fast-path cache validation: checks `installed.toml` matching package name, version, build fingerprint, and profile.
   - Defense-in-depth: verifies every tracked file in inventory exists on disk with exact matching byte size.

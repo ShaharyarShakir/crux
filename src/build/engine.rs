@@ -5,6 +5,7 @@ use super::fingerprint::BuildFingerprint;
 use super::metadata::{BuildArtifact, BuildConfiguration, BuildProfile};
 use super::package_dependencies::BuildDependencies;
 use super::pipeline::PackagePipeline;
+use super::sandbox::Sandbox;
 use super::selection::AmbientEnv;
 use super::systems::cmake::CMake;
 use super::systems::meson::Meson;
@@ -122,6 +123,13 @@ impl CMakeBuildEngine {
     pub(crate) fn with_target(mut self, target: Option<Arc<TargetToolchain>>) -> Self {
         self.meson.target = target.clone();
         self.cmake.target = target;
+        self
+    }
+
+    /// Runs package build steps in `sandbox`, when set.
+    pub(crate) fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
+        self.meson.sandbox = sandbox.clone();
+        self.cmake.sandbox = sandbox;
         self
     }
 

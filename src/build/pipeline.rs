@@ -183,6 +183,11 @@ impl PackagePipeline<'_> {
             return Err(BuildError::MissingSource(request.source_dir.clone()));
         }
         self.system.check_source(&request.source_dir)?;
+        // With sandboxing on there is no unconfined fallback, so an unusable
+        // sandbox stops even a build that could be reused.
+        self.system
+            .check_sandbox()
+            .map_err(BuildError::SandboxUnavailable)?;
 
         // 2. Detect Toolchain and compute BuildFingerprint
         let (toolchain, selection) = self.system.detect(&request.configuration, self.ambient)?;
@@ -235,6 +240,8 @@ impl PackagePipeline<'_> {
         fs::create_dir_all(build_dir).map_err(BuildError::Io)?;
         fs::create_dir_all(&layout.logs_dir).map_err(BuildError::Io)?;
         record_environment()?;
+        self.system
+            .prepare_sandbox(&request.source_dir, &layout.root)?;
 
         // 6. Configure and compile with the package's build system
         let dependencies =

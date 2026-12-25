@@ -18,6 +18,7 @@ pub(crate) mod package_dependencies;
 mod pc_relocation;
 mod pipeline;
 pub(crate) mod pkg_config;
+pub(crate) mod sandbox;
 pub mod sanitizer;
 mod selection;
 pub(crate) mod systems;
@@ -117,6 +118,8 @@ pub enum BuildError {
         /// The compiler's own output, unmodified.
         output: String,
     },
+    /// Sandboxing was requested and cannot be used.
+    SandboxUnavailable(String),
     Io(io::Error),
 }
 
@@ -217,6 +220,9 @@ impl fmt::Display for BuildError {
                     write!(f, "\n{output}")?;
                 }
                 Ok(())
+            }
+            BuildError::SandboxUnavailable(msg) => {
+                write!(f, "build sandbox is unavailable: {msg}")
             }
             BuildError::Io(err) => write!(f, "I/O error during build: {err}"),
         }

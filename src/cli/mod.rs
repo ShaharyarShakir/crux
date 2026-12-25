@@ -3,6 +3,7 @@
 pub mod args;
 pub mod commands;
 pub mod report;
+pub(crate) mod sandbox;
 
 pub use args::*;
 pub use commands::*;
@@ -318,6 +319,15 @@ where
             return Err(err);
         }
     };
+
+    let (sandbox_flag, effective_args) = match sandbox::take_sandbox_flags(effective_args) {
+        Ok(taken) => taken,
+        Err(err) => {
+            let _ = writeln!(stderr, "{err}");
+            return Err(err);
+        }
+    };
+    let _sandbox = sandbox::set_flag(sandbox_flag);
 
     let result = match parse_args(&effective_args).map(|action| match action {
         // The long-standing per-command `-v` of `build`/`run` and the global

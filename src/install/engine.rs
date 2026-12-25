@@ -10,6 +10,7 @@ use super::metadata::{
     CURRENT_INSTALL_METADATA_VERSION, INSTALL_METADATA_FILENAME, InstallMetadata, InstalledFile,
 };
 use crate::build::package_dependencies::BuildDependencies;
+use crate::build::sandbox::Sandbox;
 use crate::build::systems::cmake::CMake;
 use crate::build::systems::meson::Meson;
 use crate::build::systems::{
@@ -22,6 +23,7 @@ use crate::package::PackageId;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Request to install a built package.
 #[derive(Debug, Clone)]
@@ -96,6 +98,13 @@ impl CMakeInstallEngine {
     /// Overrides the path to the CMake binary.
     pub fn with_cmake_bin(mut self, bin: impl Into<PathBuf>) -> Self {
         self.cmake.bin = bin.into();
+        self
+    }
+
+    /// Runs install steps in `sandbox`, when set.
+    pub(crate) fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
+        self.meson.sandbox = sandbox.clone();
+        self.cmake.sandbox = sandbox;
         self
     }
 
@@ -283,6 +292,9 @@ impl CMakeInstallEngine {
             return Err(InstallError::MissingBuildDirectory(build_dir.clone()));
         }
         system.check_installable(build_dir)?;
+        system
+            .check_sandbox()
+            .map_err(InstallError::SandboxUnavailable)?;
 
         let dest_dir = self.destination_dir(
             &request.build_result.package_id,
@@ -327,7 +339,7 @@ impl CMakeInstallEngine {
         };
 
         // 4. Run the build system's install step into the staging directory
-        system.install_into(&request.build_result, &staging_dir)?;
+        system.install_into(&request.build_result, &staging_dir, dependencies)?;
 
         // 5. Scan, validate, and inventory staged files
         let (installed_files, total_size_bytes) = scan_staging_dir(&staging_dir)?;
