@@ -150,11 +150,19 @@ impl SourceCache {
         Ok(dest)
     }
 
-    /// Atomically stores an extracted directory from a temporary staging directory into the cache.
+    /// Stores a staged source tree, with its completion sentinel, in the cache.
+    ///
+    /// An entry that already holds the same intact tree is kept and the staged
+    /// one discarded: another process may have stored it a moment ago and be
+    /// reading it. Only a missing, damaged or different entry is replaced.
     pub fn store_source(&self, temp_dir: &Path, digest: &str) -> Result<PathBuf, io::Error> {
         let dest = self.source_dir(digest);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
+        }
+        if holds_same_source(&dest, temp_dir) {
+            let _ = fs::remove_dir_all(temp_dir);
+            return Ok(dest);
         }
         atomic_replace_dir(temp_dir, &dest)?;
         Ok(dest)
@@ -191,6 +199,27 @@ impl SourceCache {
         fs::create_dir(&path)?;
         Ok(TempDirGuard::new(path))
     }
+}
+
+/// Whether `existing` is an intact cache entry for the tree in `staged`, going
+/// by both sentinels and the files `existing` holds now.
+fn holds_same_source(existing: &Path, staged: &Path) -> bool {
+    // An archive's entry names the package that was extracted first; other
+    // packages may use the same archive.
+    let identity = |dir: &Path| -> Option<Vec<String>> {
+        let sentinel = fs::read_to_string(dir.join(COMPLETION_SENTINEL)).ok()?;
+        let lines = sentinel.lines().filter(|l| !l.starts_with("package="));
+        Some(lines.map(str::to_string).collect())
+    };
+    let Some(wanted) = identity(staged) else {
+        return false;
+    };
+    let Some(tree) = wanted.iter().find_map(|line| line.strip_prefix("tree=")) else {
+        return false;
+    };
+    identity(existing).as_ref() == Some(&wanted)
+        && super::compute_tree_sha256(existing)
+            .is_ok_and(|actual| actual.eq_ignore_ascii_case(tree))
 }
 
 /// Computes the SHA-256 hexadecimal digest of a file.
@@ -257,7 +286,10 @@ fn copy_dir_contents(src: &Path, dest: &Path) -> Result<(), io::Error> {
 }
 
 /// Replaces a destination directory with `src`, preserving the old tree until the
-/// replacement is in place so readers never observe a missing cache directory.
+/// replacement is in place.
+///
+/// The old tree is renamed away first, so `dest` is missing for a moment. Do
+/// not replace a directory that another process may be using.
 pub fn atomic_replace_dir(src: &Path, dest: &Path) -> Result<(), io::Error> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
@@ -270,8 +302,12 @@ pub fn atomic_replace_dir(src: &Path, dest: &Path) -> Result<(), io::Error> {
             ".{name}.backup.{}",
             crate::core::filesystem::unique_temp_suffix()
         ));
-        fs::rename(dest, &backup)?;
-        Some(backup)
+        match fs::rename(dest, &backup) {
+            Ok(()) => Some(backup),
+            // Another writer is replacing it at the same time.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(err) => return Err(err),
+        }
     } else {
         None
     };
@@ -283,17 +319,19 @@ pub fn atomic_replace_dir(src: &Path, dest: &Path) -> Result<(), io::Error> {
             }
             Ok(())
         }
-        // Another writer stored the same content-addressed entry between our
-        // existence check and the rename. Keep its complete tree instead of
+        // Another writer stored the same content-addressed entry after we found
+        // none or moved the old one away. Keep its complete tree instead of
         // deleting it (readers may already be using it) and discard ours.
         Err(rename_error)
-            if backup.is_none()
-                && fs::symlink_metadata(dest).is_ok_and(|meta| meta.is_dir())
+            if fs::symlink_metadata(dest).is_ok_and(|meta| meta.is_dir())
                 && matches!(
                     rename_error.kind(),
                     io::ErrorKind::AlreadyExists | io::ErrorKind::DirectoryNotEmpty
                 ) =>
         {
+            if let Some(backup) = backup {
+                let _ = fs::remove_dir_all(backup);
+            }
             let _ = fs::remove_dir_all(src);
             Ok(())
         }
@@ -380,5 +418,77 @@ impl Drop for TempDirGuard {
         if self.active && self.path.exists() {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::compute_tree_sha256;
+
+    fn cache(name: &str) -> SourceCache {
+        SourceCache::new(std::env::temp_dir().join(format!(
+            "crux_cache_{name}_{}",
+            crate::core::filesystem::unique_temp_suffix()
+        )))
+        .unwrap()
+    }
+
+    fn store(cache: &SourceCache, key: &str, package: &str) -> io::Result<PathBuf> {
+        let staged = cache.create_temp_dir("test")?;
+        fs::write(staged.path().join("package.toml"), "content")?;
+        let tree = compute_tree_sha256(staged.path()).unwrap();
+        fs::write(
+            staged.path().join(COMPLETION_SENTINEL),
+            format!("package={package}\nsource=test\ntree={tree}\n"),
+        )?;
+        cache.store_source(staged.path(), key)
+    }
+
+    #[test]
+    fn a_stored_source_stays_readable_while_others_store_the_same_one() {
+        let cache = cache("concurrent");
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let cache = &cache;
+                scope.spawn(move || {
+                    for round in 0..50 {
+                        let key = format!("key{round}");
+                        let dir = store(cache, &key, &format!("p{writer}")).unwrap();
+                        for _ in 0..20 {
+                            let read = fs::read_to_string(dir.join("package.toml"));
+                            assert_eq!(read.unwrap(), "content");
+                        }
+                    }
+                });
+            }
+        });
+        let leftovers = |dir: &Path| {
+            fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| !entry.file_name().to_string_lossy().starts_with("key"))
+                .count()
+        };
+        assert_eq!(leftovers(cache.sources_dir()), 0);
+        assert_eq!(leftovers(cache.tmp_dir()), 0);
+        fs::remove_dir_all(cache.root()).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_source_is_replaced_also_by_several_writers() {
+        let cache = cache("damaged");
+        for _ in 0..50 {
+            let dir = store(&cache, "key", "p").unwrap();
+            fs::write(dir.join("package.toml"), "damaged").unwrap();
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| store(&cache, "key", "p").unwrap());
+                }
+            });
+            let read = fs::read_to_string(dir.join("package.toml")).unwrap();
+            assert_eq!(read, "content");
+        }
+        fs::remove_dir_all(cache.root()).unwrap();
     }
 }
